@@ -1,0 +1,455 @@
+{
+    "__inputs": [
+        {
+            "name": "DS_QUESTDB",
+            "label": "QuestDB",
+            "description": "QuestDB PostgreSQL wire protocol datasource",
+            "type": "datasource",
+            "pluginId": "postgres",
+            "pluginName": "PostgreSQL"
+        }
+    ],
+    "__requires": [
+        {
+            "type": "grafana",
+            "id": "grafana",
+            "name": "Grafana",
+            "version": "10.0.0"
+        },
+        {
+            "type": "datasource",
+            "id": "postgres",
+            "name": "PostgreSQL",
+            "version": "1.0.0"
+        },
+        {
+            "type": "panel",
+            "id": "timeseries",
+            "name": "Time series",
+            "version": ""
+        },
+        {
+            "type": "panel",
+            "id": "heatmap",
+            "name": "Heatmap",
+            "version": ""
+        },
+        {
+            "type": "panel",
+            "id": "gauge",
+            "name": "Gauge",
+            "version": ""
+        }
+    ],
+    "title": "MSLE v2 — Forensic Observability",
+    "description": "Day 8: Real-time MSLE score, OFI heatmap, and internal IPC latency",
+    "uid": "msle_v2_day8",
+    "version": 1,
+    "schemaVersion": 38,
+    "refresh": "1s",
+    "time": {
+        "from": "now-30m",
+        "to": "now"
+    },
+    "timepicker": {},
+    "timezone": "Asia/Kolkata",
+    "tags": [
+        "msle",
+        "hft",
+        "trading"
+    ],
+    "panels": [
+        {
+            "id": 1,
+            "title": "MSLE Score vs Spot Price",
+            "description": "Overlay of the MSLE score (left axis) against live spot price (right axis). Watch for score > 75 (lease threshold) aligning with structural magnets.",
+            "type": "timeseries",
+            "gridPos": {
+                "h": 9,
+                "w": 24,
+                "x": 0,
+                "y": 0
+            },
+            "datasource": {
+                "type": "postgres",
+                "uid": "${DS_QUESTDB}"
+            },
+            "targets": [
+                {
+                    "refId": "A",
+                    "rawSql": "SELECT timestamp, msle_score FROM msle_metrics WHERE $__timeFilter(timestamp) ORDER BY timestamp",
+                    "format": "time_series",
+                    "legendFormat": "MSLE Score"
+                },
+                {
+                    "refId": "B",
+                    "rawSql": "SELECT timestamp, spot_price FROM msle_metrics WHERE $__timeFilter(timestamp) ORDER BY timestamp",
+                    "format": "time_series",
+                    "legendFormat": "Spot Price"
+                }
+            ],
+            "fieldConfig": {
+                "defaults": {
+                    "custom": {
+                        "lineWidth": 2,
+                        "fillOpacity": 8,
+                        "gradientMode": "opacity"
+                    },
+                    "color": {
+                        "mode": "palette-classic"
+                    },
+                    "thresholds": {
+                        "mode": "absolute",
+                        "steps": [
+                            {
+                                "color": "green",
+                                "value": null
+                            },
+                            {
+                                "color": "red",
+                                "value": 75
+                            }
+                        ]
+                    }
+                },
+                "overrides": [
+                    {
+                        "matcher": {
+                            "id": "byName",
+                            "options": "Spot Price"
+                        },
+                        "properties": [
+                            {
+                                "id": "custom.axisPlacement",
+                                "value": "right"
+                            },
+                            {
+                                "id": "unit",
+                                "value": "currencyINR"
+                            },
+                            {
+                                "id": "color",
+                                "value": {
+                                    "mode": "fixed",
+                                    "fixedColor": "orange"
+                                }
+                            }
+                        ]
+                    },
+                    {
+                        "matcher": {
+                            "id": "byName",
+                            "options": "MSLE Score"
+                        },
+                        "properties": [
+                            {
+                                "id": "unit",
+                                "value": "short"
+                            },
+                            {
+                                "id": "min",
+                                "value": 0
+                            },
+                            {
+                                "id": "max",
+                                "value": 100
+                            },
+                            {
+                                "id": "color",
+                                "value": {
+                                    "mode": "fixed",
+                                    "fixedColor": "blue"
+                                }
+                            },
+                            {
+                                "id": "thresholds",
+                                "value": {
+                                    "mode": "absolute",
+                                    "steps": [
+                                        {
+                                            "color": "green",
+                                            "value": null
+                                        },
+                                        {
+                                            "color": "yellow",
+                                            "value": 50
+                                        },
+                                        {
+                                            "color": "red",
+                                            "value": 75
+                                        }
+                                    ]
+                                }
+                            }
+                        ]
+                    }
+                ]
+            },
+            "options": {
+                "tooltip": {
+                    "mode": "multi",
+                    "sort": "none"
+                },
+                "legend": {
+                    "displayMode": "list",
+                    "placement": "bottom"
+                }
+            }
+        },
+        {
+            "id": 2,
+            "title": "OFI Spike Heatmap + VPOC Level",
+            "description": "Heatmap of OFI intensity over time. VPOC level overlaid as a reference line. Dense red cells = extreme order flow imbalance events (potential sweep setups).",
+            "type": "heatmap",
+            "gridPos": {
+                "h": 8,
+                "w": 24,
+                "x": 0,
+                "y": 9
+            },
+            "datasource": {
+                "type": "postgres",
+                "uid": "${DS_QUESTDB}"
+            },
+            "targets": [
+                {
+                    "refId": "A",
+                    "rawSql": "SELECT timestamp, ofi FROM msle_metrics WHERE $__timeFilter(timestamp) ORDER BY timestamp",
+                    "format": "time_series",
+                    "legendFormat": "OFI"
+                },
+                {
+                    "refId": "B",
+                    "rawSql": "SELECT timestamp, vpoc_level FROM msle_metrics WHERE $__timeFilter(timestamp) ORDER BY timestamp",
+                    "format": "time_series",
+                    "legendFormat": "VPOC"
+                }
+            ],
+            "options": {
+                "calculate": true,
+                "cellGap": 1,
+                "color": {
+                    "exponent": 0.5,
+                    "fill": "red",
+                    "min": 0,
+                    "mode": "scheme",
+                    "nullColor": "transparent",
+                    "reverse": false,
+                    "scale": "exponential",
+                    "scheme": "Oranges",
+                    "steps": 64
+                },
+                "exemplars": {
+                    "color": "rgba(255,0,255,0.7)"
+                },
+                "filterValues": {
+                    "le": 1e-9
+                },
+                "legend": {
+                    "show": true
+                },
+                "rowsFrame": {
+                    "layout": "auto"
+                },
+                "tooltip": {
+                    "mode": "single",
+                    "showColorScale": false,
+                    "yHistogram": false
+                },
+                "yAxis": {
+                    "axisPlacement": "left",
+                    "decimals": 4,
+                    "unit": "short"
+                }
+            },
+            "fieldConfig": {
+                "defaults": {
+                    "color": {
+                        "mode": "palette-classic"
+                    },
+                    "custom": {}
+                },
+                "overrides": []
+            }
+        },
+        {
+            "id": 3,
+            "title": "Internal IPC Latency — Python Brain → Exchange Fill",
+            "description": "µs delay from lease generation time to confirmed fill time. Target < 500µs. Spikes indicate ZMQ backpressure or OS scheduling jitter on the C++ thread.",
+            "type": "gauge",
+            "gridPos": {
+                "h": 7,
+                "w": 12,
+                "x": 0,
+                "y": 17
+            },
+            "datasource": {
+                "type": "postgres",
+                "uid": "${DS_QUESTDB}"
+            },
+            "targets": [
+                {
+                    "refId": "A",
+                    "rawSql": "SELECT timestamp, ipc_latency_us FROM execution_audit WHERE $__timeFilter(timestamp) ORDER BY timestamp DESC LIMIT 1",
+                    "format": "time_series",
+                    "legendFormat": "IPC Latency (µs)"
+                }
+            ],
+            "fieldConfig": {
+                "defaults": {
+                    "unit": "µs",
+                    "min": 0,
+                    "max": 5000,
+                    "thresholds": {
+                        "mode": "absolute",
+                        "steps": [
+                            {
+                                "color": "green",
+                                "value": null
+                            },
+                            {
+                                "color": "yellow",
+                                "value": 500
+                            },
+                            {
+                                "color": "orange",
+                                "value": 1000
+                            },
+                            {
+                                "color": "red",
+                                "value": 2000
+                            }
+                        ]
+                    },
+                    "color": {
+                        "mode": "thresholds"
+                    },
+                    "mappings": []
+                }
+            },
+            "options": {
+                "reduceOptions": {
+                    "values": false,
+                    "calcs": [
+                        "lastNotNull"
+                    ],
+                    "fields": ""
+                },
+                "orientation": "auto",
+                "textMode": "auto",
+                "colorMode": "thresholds",
+                "graphMode": "area",
+                "justifyMode": "auto"
+            }
+        },
+        {
+            "id": 4,
+            "title": "Network Degradation Events",
+            "description": "Count of ticks where C++ measured NIC-to-process latency > 50ms. Non-zero = Python scorer was paused from issuing leases.",
+            "type": "gauge",
+            "gridPos": {
+                "h": 7,
+                "w": 12,
+                "x": 12,
+                "y": 17
+            },
+            "datasource": {
+                "type": "postgres",
+                "uid": "${DS_QUESTDB}"
+            },
+            "targets": [
+                {
+                    "refId": "A",
+                    "rawSql": "SELECT timestamp, SUM(net_degraded) as degraded_ticks FROM msle_metrics WHERE $__timeFilter(timestamp) SAMPLE BY 1m",
+                    "format": "time_series",
+                    "legendFormat": "Degraded Ticks / min"
+                }
+            ],
+            "fieldConfig": {
+                "defaults": {
+                    "unit": "short",
+                    "min": 0,
+                    "max": 100,
+                    "thresholds": {
+                        "mode": "absolute",
+                        "steps": [
+                            {
+                                "color": "green",
+                                "value": null
+                            },
+                            {
+                                "color": "yellow",
+                                "value": 1
+                            },
+                            {
+                                "color": "red",
+                                "value": 10
+                            }
+                        ]
+                    },
+                    "color": {
+                        "mode": "thresholds"
+                    },
+                    "mappings": []
+                }
+            },
+            "options": {
+                "reduceOptions": {
+                    "values": false,
+                    "calcs": [
+                        "lastNotNull"
+                    ],
+                    "fields": ""
+                },
+                "orientation": "auto",
+                "textMode": "auto",
+                "colorMode": "thresholds",
+                "graphMode": "area",
+                "justifyMode": "auto"
+            }
+        }
+    ],
+    "templating": {
+        "list": [
+            {
+                "name": "regime",
+                "type": "query",
+                "datasource": {
+                    "type": "postgres",
+                    "uid": "${DS_QUESTDB}"
+                },
+                "query": "SELECT DISTINCT regime FROM msle_metrics ORDER BY 1",
+                "label": "Regime Filter",
+                "multi": true,
+                "includeAll": true,
+                "current": {
+                    "selected": true,
+                    "text": "All",
+                    "value": "$__all"
+                }
+            }
+        ]
+    },
+    "annotations": {
+        "list": [
+            {
+                "builtIn": 1,
+                "datasource": {
+                    "type": "postgres",
+                    "uid": "${DS_QUESTDB}"
+                },
+                "enable": true,
+                "hide": true,
+                "iconColor": "rgba(0, 211, 255, 1)",
+                "name": "Execution Events",
+                "rawQuery": "SELECT timestamp AS time, 'FILL' AS text, dir AS tags FROM execution_audit WHERE $__timeFilter(timestamp)",
+                "showIn": 0,
+                "target": {
+                    "limit": 100,
+                    "matchAny": false,
+                    "type": "dashboard"
+                }
+            }
+        ]
+    }
+}

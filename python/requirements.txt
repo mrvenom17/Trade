@@ -1,0 +1,5 @@
+pyzmq>=25.0
+flatbuffers>=23.5
+fastapi>=0.109
+uvicorn[standard]>=0.27
+websockets>=12.0

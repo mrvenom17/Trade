@@ -1,0 +1,441 @@
+/* ═══════════════════════════════════════════════════════════════════════════
+   MSLE v2 — Day 4: Terminal CSS
+   ═══════════════════════════════════════════════════════════════════════════ */
+
+* {
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
+}
+
+.terminal-root {
+    position: relative;
+    width: 100vw;
+    height: 100vh;
+    background: #06060a;
+    color: #e0e0e0;
+    font-family: 'JetBrains Mono', 'Fira Code', 'SF Mono', monospace;
+    font-size: 12px;
+    overflow: hidden;
+}
+
+/* ── Header ──────────────────────────────────────────────────────────────── */
+
+.terminal-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 10px 16px;
+    background: #0d0d14;
+    border-bottom: 1px solid #1a1a2e;
+}
+
+.header-title {
+    color: #00e5ff;
+    font-weight: 600;
+    font-size: 13px;
+}
+
+.conn-status {
+    font-size: 11px;
+}
+
+.conn-status.connected {
+    color: #00e676;
+}
+
+.conn-status.disconnected {
+    color: #ff1744;
+}
+
+/* ── Day 4: Strategy Bar (Regime + ToD) ──────────────────────────────────── */
+
+.strategy-bar {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 8px 16px;
+    background: #0a0a12;
+    border-bottom: 1px solid #1a1a2e;
+}
+
+.regime-panel {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 14px;
+    background: #111118;
+    border: 1px solid #333;
+    border-left: 3px solid;
+    border-radius: 6px;
+    min-width: 180px;
+}
+
+.regime-icon {
+    font-size: 18px;
+}
+
+.regime-name {
+    font-size: 16px;
+    font-weight: 800;
+    text-transform: uppercase;
+    letter-spacing: 1px;
+}
+
+.regime-er {
+    font-size: 10px;
+    color: #888;
+    margin-left: auto;
+}
+
+.tod-clock {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 12px;
+    background: #111118;
+    border: 1px solid #333;
+    border-left: 3px solid;
+    border-radius: 6px;
+}
+
+.tod-icon {
+    font-size: 14px;
+}
+
+.tod-label {
+    font-size: 12px;
+    font-weight: 700;
+    text-transform: uppercase;
+}
+
+.tod-session-name {
+    font-size: 10px;
+    color: #666;
+    margin-left: 4px;
+}
+
+/* ── Body Layout ─────────────────────────────────────────────────────────── */
+
+.terminal-body {
+    display: flex;
+    height: calc(100vh - 82px);
+    /* Header + strategy bar */
+}
+
+.chart-container {
+    flex: 1;
+    min-width: 0;
+    padding: 8px;
+}
+
+/* ── Sidebar ─────────────────────────────────────────────────────────────── */
+
+.data-sidebar {
+    width: 260px;
+    padding: 12px;
+    border-left: 1px solid #1a1a2e;
+    background: #0a0a12;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+/* ── Score Gauge (Day 2) ─────────────────────────────────────────────────── */
+
+.score-gauge {
+    background: #111118;
+    border-radius: 6px;
+    padding: 10px 12px;
+}
+
+.score-label {
+    font-size: 10px;
+    color: #666;
+    text-transform: uppercase;
+    margin-bottom: 6px;
+}
+
+.score-bar {
+    position: relative;
+    height: 8px;
+    background: #1a1a2e;
+    border-radius: 4px;
+    overflow: hidden;
+}
+
+.score-fill {
+    height: 100%;
+    border-radius: 4px;
+    transition: width 0.2s ease;
+}
+
+.score-threshold {
+    position: absolute;
+    top: 0;
+    left: 75%;
+    width: 2px;
+    height: 100%;
+    background: rgba(255, 255, 255, 0.3);
+}
+
+.score-value {
+    text-align: right;
+    margin-top: 4px;
+    font-size: 16px;
+    font-weight: 700;
+    color: #fff;
+}
+
+/* ── Shadow Book Panel (Day 3) ───────────────────────────────────────────── */
+
+.shadow-book-panel {
+    background: #111118;
+    border-radius: 6px;
+    padding: 10px 12px;
+    border-left: 3px solid #444;
+}
+
+.shadow-book-panel:has(.shadow-in_flight) {
+    border-left-color: #ffeb3b;
+}
+
+.shadow-book-panel:has(.shadow-long) {
+    border-left-color: #00e676;
+}
+
+.shadow-book-panel:has(.shadow-short) {
+    border-left-color: #ff1744;
+}
+
+.panel-title {
+    font-size: 10px;
+    color: #666;
+    text-transform: uppercase;
+    margin-bottom: 6px;
+    letter-spacing: 0.5px;
+}
+
+.shadow-state {
+    font-size: 16px;
+    font-weight: 700;
+    margin-bottom: 4px;
+}
+
+.shadow-flat {
+    color: #888;
+}
+
+.shadow-in_flight {
+    color: #ffeb3b;
+}
+
+.shadow-long {
+    color: #00e676;
+}
+
+.shadow-short {
+    color: #ff1744;
+}
+
+.position-details {
+    margin-top: 6px;
+    padding-top: 6px;
+    border-top: 1px solid #1a1a2e;
+    font-size: 11px;
+    color: #aaa;
+}
+
+.position-details div {
+    margin-bottom: 2px;
+}
+
+/* Day 4: Trailing stop display in position details */
+
+.trailing-stop-display {
+    color: #ff1744;
+    font-weight: 600;
+}
+
+/* ── Breaker Panel (Day 3) ───────────────────────────────────────────────── */
+
+.breaker-panel {
+    background: #111118;
+    border-radius: 6px;
+    padding: 10px 12px;
+}
+
+.strikes-display {
+    font-size: 18px;
+    font-weight: 700;
+    margin: 4px 0;
+}
+
+.strike-dots {
+    display: flex;
+    gap: 6px;
+    margin-bottom: 8px;
+}
+
+.strike-dot {
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    border: 1px solid #333;
+}
+
+.strike-dot.struck {
+    border-color: transparent;
+}
+
+.session-pnl {
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.locked-badge {
+    margin-top: 6px;
+    padding: 4px 8px;
+    background: rgba(255, 23, 68, 0.2);
+    border: 1px solid #ff1744;
+    border-radius: 4px;
+    color: #ff1744;
+    font-size: 10px;
+    font-weight: 700;
+    text-align: center;
+    text-transform: uppercase;
+}
+
+/* ── Metric Group (Day 2 — shared) ───────────────────────────────────────── */
+
+.metric-group {
+    background: #111118;
+    border-radius: 6px;
+    padding: 10px 12px;
+}
+
+.metric-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 4px 0;
+    border-bottom: 1px solid #1a1a2e;
+}
+
+.metric-row:last-child {
+    border-bottom: none;
+}
+
+.metric-label {
+    color: #666;
+    font-size: 10px;
+    text-transform: uppercase;
+}
+
+.metric-value {
+    color: #e0e0e0;
+    font-size: 11px;
+    font-weight: 600;
+}
+
+.regime-absorption {
+    color: #00e676;
+}
+
+.regime-controlled {
+    color: #888;
+}
+
+.regime-breakout {
+    color: #ff9800;
+}
+
+.regime-vacuum {
+    color: #ff1744;
+}
+
+.vol-badge {
+    margin-left: 6px;
+    padding: 1px 5px;
+    border-radius: 3px;
+    font-size: 9px;
+    font-weight: 700;
+}
+
+.vol-badge.expanding {
+    background: rgba(255, 23, 68, 0.2);
+    color: #ff1744;
+}
+
+.vol-badge.compressing {
+    background: rgba(0, 229, 255, 0.15);
+    color: #00e5ff;
+}
+
+.vpoc {
+    color: #ff9800 !important;
+}
+
+.status-ok {
+    color: #00e676;
+}
+
+.status-bad {
+    color: #ff1744;
+}
+
+/* ── Day 1: STALE Overlay (gray — unchanged) ────────────────────────────── */
+
+.stale-overlay {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    background: rgba(20, 20, 20, 0.85);
+    z-index: 100;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.stale-badge {
+    padding: 12px 24px;
+    background: #1a1a1a;
+    border: 2px solid #ff9800;
+    border-radius: 8px;
+    color: #ff9800;
+    font-size: 14px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 1px;
+}
+
+/* ── Day 3: LOCKOUT Overlay (red — distinct from STALE) ──────────────────── */
+
+.lockout-overlay {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    background: rgba(60, 0, 0, 0.90);
+    z-index: 200;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.lockout-text {
+    padding: 16px 32px;
+    background: rgba(255, 23, 68, 0.15);
+    border: 3px solid #ff1744;
+    border-radius: 10px;
+    color: #ff1744;
+    font-size: 18px;
+    font-weight: 800;
+    text-transform: uppercase;
+    letter-spacing: 2px;
+    text-shadow: 0 0 20px rgba(255, 23, 68, 0.5);
+}

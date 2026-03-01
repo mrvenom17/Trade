@@ -1,0 +1,6 @@
+# MSLE v2 — gitignore
+.env
+__pycache__/
+*.pyc
+build/
+*.bin

@@ -1,0 +1,7 @@
+{
+    "trend_er_threshold": 0.66,
+    "range_er_threshold": 0.44,
+    "ofi_sigma_multiplier": 3.6,
+    "time_stop_seconds": 90,
+    "vpoc_proximity_bps": 2.6
+}
