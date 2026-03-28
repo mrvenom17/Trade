@@ -1,0 +1,319 @@
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap');
+
+:root {
+    --bg-dark: #0B0E14;
+    --bg-panel: #131722;
+    --bg-input: #1C212D;
+    --text-main: #FFFFFF;
+    --text-muted: #848E9C;
+    --accent-blue: #2962FF;
+    --accent-blue-hover: #1E4ECC;
+    --color-buy: #00E676;
+    --color-buy-hover: #00C853;
+    --color-sell: #FF1744;
+    --color-sell-hover: #D50000;
+    --border-color: #2A2E39;
+}
+
+body,
+html {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100vh;
+    background-color: var(--bg-dark);
+    font-family: 'Inter', sans-serif;
+    color: var(--text-main);
+    overflow: hidden;
+}
+
+.dashboard {
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+    width: 100%;
+}
+
+/* Header Styles */
+.top-bar {
+    height: 64px;
+    background-color: var(--bg-panel);
+    border-bottom: 1px solid var(--border-color);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 24px;
+}
+
+.branding {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+}
+
+.branding h2 {
+    margin: 0;
+    font-size: 20px;
+    font-weight: 700;
+    letter-spacing: -0.5px;
+    background: linear-gradient(90deg, #FFFFFF 0%, #848E9C 100%);
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+}
+
+.badge.crypto-only {
+    background: rgba(41, 98, 255, 0.15);
+    color: var(--accent-blue);
+    border: 1px solid rgba(41, 98, 255, 0.3);
+    padding: 4px 8px;
+    border-radius: 4px;
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+}
+
+.top-stats {
+    display: flex;
+    gap: 32px;
+}
+
+.stat-box {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+}
+
+.stat-box label {
+    font-size: 12px;
+    color: var(--text-muted);
+    font-weight: 500;
+    margin-bottom: 4px;
+}
+
+.stat-box span {
+    font-size: 16px;
+    font-weight: 600;
+    font-family: 'JetBrains Mono', monospace;
+}
+
+.symbol-select {
+    background-color: var(--bg-input);
+    color: var(--text-main);
+    border: 1px solid var(--border-color);
+    padding: 6px 12px;
+    border-radius: 4px;
+    font-family: 'Inter', sans-serif;
+    font-size: 14px;
+    font-weight: 500;
+    outline: none;
+    cursor: pointer;
+}
+
+.symbol-select:focus {
+    border-color: var(--accent-blue);
+}
+
+/* Main Content Layout */
+.main-content {
+    display: flex;
+    flex: 1;
+    overflow: hidden;
+}
+
+.chart-wrapper {
+    flex: 1;
+    position: relative;
+    background-color: var(--bg-panel);
+    border-right: 1px solid var(--border-color);
+}
+
+/* Side Panel Styles */
+.side-panel {
+    width: 300px;
+    background-color: var(--bg-panel);
+    display: flex;
+    flex-direction: column;
+}
+
+.panel-header {
+    padding: 16px 20px;
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--text-muted);
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    border-bottom: 1px solid var(--border-color);
+}
+
+.order-box {
+    padding: 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+}
+
+.input-group {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.input-group label {
+    font-size: 12px;
+    color: var(--text-muted);
+    font-weight: 500;
+}
+
+.input-group input {
+    background-color: var(--bg-input);
+    border: 1px solid var(--border-color);
+    color: var(--text-main);
+    padding: 10px 12px;
+    border-radius: 6px;
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 14px;
+    outline: none;
+    transition: border-color 0.2s;
+}
+
+.input-group input:focus {
+    border-color: var(--accent-blue);
+}
+
+.action-buttons {
+    display: flex;
+    gap: 12px;
+    margin-top: 8px;
+}
+
+.btn {
+    flex: 1;
+    padding: 12px 0;
+    border: none;
+    border-radius: 6px;
+    font-family: 'Inter', sans-serif;
+    font-size: 14px;
+    font-weight: 600;
+    color: white;
+    cursor: pointer;
+    transition: all 0.2s ease;
+}
+
+.btn.buy {
+    background-color: var(--color-buy);
+}
+
+.btn.buy:hover {
+    background-color: var(--color-buy-hover);
+    box-shadow: 0 0 15px rgba(0, 230, 118, 0.3);
+}
+
+.btn.sell {
+    background-color: var(--color-sell);
+}
+
+.btn.sell:hover {
+    background-color: var(--color-sell-hover);
+    box-shadow: 0 0 15px rgba(255, 23, 68, 0.3);
+}
+
+.divider {
+    border: 0;
+    height: 1px;
+    background-color: var(--border-color);
+    margin: 8px 0;
+    width: 100%;
+}
+
+.btn.flatten {
+    background-color: transparent;
+    border: 1px solid var(--text-muted);
+    color: var(--text-muted);
+}
+
+.btn.flatten:hover {
+    background-color: rgba(132, 142, 156, 0.1);
+    color: white;
+    border-color: white;
+}
+
+.calc-box {
+    padding: 16px 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    border-bottom: 1px solid var(--border-color);
+}
+
+.calc-row {
+    display: flex;
+    justify-content: space-between;
+    font-size: 13px;
+    font-family: 'JetBrains Mono', monospace;
+    color: var(--text-muted);
+}
+
+.calc-row span:last-child {
+    color: var(--text-main);
+    font-weight: 500;
+}
+
+/* Fatal State Overlays */
+.overlay {
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 100vw;
+    height: 100vh;
+    z-index: 1000;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: white;
+    text-align: center;
+}
+
+.overlay-content {
+    background: rgba(0, 0, 0, 0.85);
+    padding: 40px 60px;
+    border-radius: 12px;
+    border: 1px solid rgba(255, 255, 255, 0.2);
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+}
+
+.overlay h1 {
+    margin-top: 0;
+    font-size: 28px;
+    letter-spacing: 1px;
+}
+
+.overlay p {
+    margin-bottom: 0;
+    font-size: 16px;
+    color: #ccc;
+}
+
+.latency-critical {
+    background-color: rgba(255, 152, 0, 0.4);
+}
+
+.ghost-fill-halt {
+    background-color: rgba(255, 23, 68, 0.4);
+    animation: flashRed 1.5s infinite alternate;
+}
+
+@keyframes flashRed {
+    0% {
+        background-color: rgba(255, 23, 68, 0.2);
+    }
+
+    100% {
+        background-color: rgba(255, 23, 68, 0.6);
+    }
+}
+
+.data-stale {
+    background-color: rgba(132, 142, 156, 0.7);
+    backdrop-filter: blur(2px);
+}

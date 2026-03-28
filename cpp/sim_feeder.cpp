@@ -25,39 +25,56 @@ struct FeedTick {
   int trade_direction; // 1 = buyer maker (sell), 2 = seller maker (buy)
 };
 
-void generate_mock_historical_data(std::vector<FeedTick> &ticks) {
-  std::cout << "[SIM] Generating mock historical synthetic tick data...\n";
-  std::mt19937 rng(42);
-  std::normal_distribution<double> price_step(0.0, 0.5);
-  std::uniform_real_distribution<double> vol_dist(0.01, 2.0);
-  std::uniform_int_distribution<int> bool_dist(0, 1);
+#include <fstream>
+#include <sstream>
 
-  double current_mid = 50000.0;
-  uint64_t start_time = 1672531200000ULL; // Jan 1, 2023
+void load_historical_data(const std::string &path,
+                          std::vector<FeedTick> &ticks) {
+  std::cout << "[SIM] Loading historical synthetic ticks from " << path
+            << "...\n";
+  std::ifstream file(path);
+  if (!file.is_open()) {
+    std::cerr << "[ERROR] Could not open " << path << std::endl;
+    std::exit(1);
+  }
 
-  for (int i = 0; i < 100000; ++i) {
-    current_mid += price_step(rng);
-    double spread = 0.10 + std::abs(price_step(rng)) * 0.1;
+  std::string line;
+  std::getline(file, line); // Skip header
+
+  while (std::getline(file, line)) {
+    if (line.empty())
+      continue;
+    std::stringstream ss(line);
+    std::string token;
 
     FeedTick t{};
-    t.real_wall_ms = start_time + i * 10; // 10ms spaced
-    t.timestamp_ms = i * 10;              // offset in ms from start
+    // timestamp,bid,ask,bid_v,ask_v,trade_p,trade_v
+    std::getline(ss, token, ',');
+    t.real_wall_ms = std::stoull(token) / 1000000ULL; // ns to ms
+    std::getline(ss, token, ',');
+    t.bid_price = std::stod(token);
+    std::getline(ss, token, ',');
+    t.ask_price = std::stod(token);
+    std::getline(ss, token, ',');
+    t.bid_qty = std::stod(token);
+    std::getline(ss, token, ',');
+    t.ask_qty = std::stod(token);
+    std::getline(ss, token, ',');
+    t.trade_price = std::stod(token);
+    std::getline(ss, token, ',');
+    t.trade_qty = std::stod(token);
 
-    t.bid_price = current_mid - spread / 2.0;
-    t.ask_price = current_mid + spread / 2.0;
-    t.bid_qty = vol_dist(rng) * 10.0;
-    t.ask_qty = vol_dist(rng) * 10.0;
+    // Assign timestamp_ms for the virtual clock (same as real_wall_ms for
+    // simulation)
+    t.timestamp_ms = t.real_wall_ms;
 
-    // 10% chance of an aggTrade along with the book update
-    if (bool_dist(rng) == 1 && std::abs(price_step(rng)) > 0.3) {
-      t.trade_price = (bool_dist(rng) == 0) ? t.bid_price : t.ask_price;
-      t.trade_qty = vol_dist(rng) * 5.0;
-      t.trade_direction = (t.trade_price == t.bid_price) ? 1 : 2;
+    if (t.trade_qty > 0) {
+      t.trade_direction =
+          (t.trade_price <= t.bid_price) ? 1 : 2; // naive maker infer
     } else {
-      t.trade_price = 0;
-      t.trade_qty = 0;
       t.trade_direction = 0;
     }
+
     ticks.push_back(t);
   }
 }
@@ -80,7 +97,7 @@ int main(int argc, char *argv[]) {
 
   // Load or generate data
   std::vector<FeedTick> ticks;
-  generate_mock_historical_data(ticks);
+  load_historical_data("data/ticks.csv", ticks);
   std::printf("[SIM] Loaded %zu ticks\n", ticks.size());
 
   // Allow time for chaos_engine and python engine to spin up and connect

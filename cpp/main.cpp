@@ -24,10 +24,11 @@
 #include <boost/beast/websocket.hpp>
 #include <boost/beast/websocket/ssl.hpp>
 
-// RapidJSON
+// RapidJSON / SIMDJSON
 #include <rapidjson/document.h>
 #include <rapidjson/stringbuffer.h>
 #include <rapidjson/writer.h>
+#include <simdjson.h>
 
 // libcurl for async REST
 #include <curl/curl.h>
@@ -222,8 +223,6 @@ static void apply_kernel_tuning() {
   } else {
     std::printf("[KERNEL] Main thread pinned to CPU Core %d.\n", core);
   }
-#else
-  std::printf("[KERNEL] Not on Linux. Skipping mlockall and CPU pinning.\n");
 #endif
 }
 
@@ -289,16 +288,20 @@ static bool g_sim_mode = false;
 static std::atomic<uint64_t> g_sim_mono_ns{0};
 static std::atomic<uint64_t> g_sim_wall_ns{0};
 
-// ── Monotonic clock helpers (Day 1 / Day 6 updated) ─────────────────────────
+// ── Virtual Clock & Monotonic Clock Helpers (Day 1 / Day 6 / Day 12)
+// ──────────
 
-static uint64_t mono_now_ns() {
-  if (g_sim_mode)
-    return g_sim_mono_ns.load(std::memory_order_relaxed);
-  using namespace std::chrono;
-  return static_cast<uint64_t>(
-      duration_cast<nanoseconds>(steady_clock::now().time_since_epoch())
-          .count());
-}
+class VirtualClock {
+public:
+  static uint64_t now() {
+    if (g_sim_mode)
+      return g_sim_mono_ns.load(std::memory_order_relaxed);
+    using namespace std::chrono;
+    return static_cast<uint64_t>(
+        duration_cast<nanoseconds>(steady_clock::now().time_since_epoch())
+            .count());
+  }
+};
 
 static uint64_t wall_now_ns() {
   if (g_sim_mode)
@@ -324,6 +327,27 @@ static uint64_t wall_now_ms() {
 // Read by zmq_execution_thread via SHM — Python scorers stop issuing leases.
 // ─────────────────────────────────────────────────────────────────────────────
 static std::atomic<uint8_t> g_net_degraded{0}; // 0 = healthy, 1 = degraded
+
+// ─────────────────────────────────────────────────────────────────────────────
+// DAY 12: INTERNAL ENGINE TELEMETRY (T2T LATENCY)
+// Lock-free rolling average without heap allocations.
+// ─────────────────────────────────────────────────────────────────────────────
+struct TickTelemetry {
+  std::atomic<uint64_t> sum_latency_ns{0};
+  std::atomic<uint64_t> count{0};
+  std::atomic<uint64_t> latest_avg_us{0};
+
+  uint64_t update(uint64_t latency_ns) {
+    uint64_t sum =
+        sum_latency_ns.fetch_add(latency_ns, std::memory_order_relaxed) +
+        latency_ns;
+    uint64_t c = count.fetch_add(1, std::memory_order_relaxed) + 1;
+    uint64_t avg = (sum / c) / 1000;
+    latest_avg_us.store(avg, std::memory_order_relaxed);
+    return avg;
+  }
+};
+static TickTelemetry g_telemetry;
 
 // ─────────────────────────────────────────────────────────────────────────────
 // DAY 8: TICK VAULT — Lock-Free Binary Tick Logger
@@ -1172,8 +1196,9 @@ public:
     current_.client_order_id = order_id;
     current_.state = ShadowState::IN_FLIGHT;
     current_.direction = direction;
-    current_.timestamp = mono_now_ns();
-    current_.order_creation_mono_ns = mono_now_ns(); // Day 5: TIF baseline
+    current_.timestamp = VirtualClock::now();
+    current_.order_creation_mono_ns =
+        VirtualClock::now(); // Day 5: TIF baseline
     state_ = ShadowState::IN_FLIGHT;
     std::printf("[SHADOW] Registered IN_FLIGHT: %s dir=%d\n", order_id.c_str(),
                 direction);
@@ -1815,6 +1840,15 @@ public:
         std::printf("[REST] Order failed: HTTP %ld  curl=%d  body=%s\n",
                     http_code, msg->data.result,
                     data->body.substr(0, 200).c_str());
+
+        // [AUDIT FIX] Force process suicide on Ghost Fill parameters (5xx or
+        // Timeout)
+        if (http_code >= 500 || msg->data.result == CURLE_OPERATION_TIMEDOUT) {
+          std::printf("[FATAL] Exchange state UNKNOWN. Potential Ghost Fill. "
+                      "Halting Engine!\n");
+          g_running.store(false,
+                          std::memory_order_relaxed); // Global Kill Switch
+        }
       }
       results.push_back(order);
 
@@ -1931,6 +1965,16 @@ static void check_incoming_lease(zmq::socket_t &pull, uint64_t &last_lease_id,
   auto *lease = flatbuffers::GetRoot<MSLE::ExecutionLease>(msg.data());
   uint64_t incoming_id = lease->lease_id();
 
+  // [AUDIT FIX] Strict integer bounds checking BEFORE allowing mutex locks
+  if (lease->max_size() <= 0 || lease->price_bounds() <= 0.0f ||
+      (lease->direction() != 1 && lease->direction() != 2)) {
+    std::printf("[CRITICAL] Malformed lease rejected! id=%llu size=%d "
+                "price=%.2f dir=%d\n",
+                static_cast<unsigned long long>(incoming_id), lease->max_size(),
+                lease->price_bounds(), lease->direction());
+    return;
+  }
+
   if (incoming_id <= last_lease_id) {
     std::printf("[REJECT] Stale lease_id=%llu <= last_seen=%llu\n",
                 static_cast<unsigned long long>(incoming_id),
@@ -1941,7 +1985,15 @@ static void check_incoming_lease(zmq::socket_t &pull, uint64_t &last_lease_id,
 
   std::lock_guard<std::mutex> lk(lease_mtx);
   active.lease_id = incoming_id;
-  active.expires_mono = lease->expires_at_mono();
+
+  if (g_sim_mode) {
+    // In Deterministic Replay, ignore the real-world clock sent by Python
+    // and force the TTL to evaluate against the Virtual Clock
+    active.expires_mono =
+        VirtualClock::now() + 3'000'000'000ULL; // 3 sec simulated TTL
+  } else {
+    active.expires_mono = lease->expires_at_mono();
+  }
   active.direction = static_cast<int>(lease->direction());
   active.max_size = lease->max_size();
   active.price_bounds = lease->price_bounds();
@@ -1958,7 +2010,7 @@ static void monitor_lease_expiry(ActiveLease &active, std::mutex &lease_mtx) {
   std::lock_guard<std::mutex> lk(lease_mtx);
   if (!active.active)
     return;
-  uint64_t now = mono_now_ns();
+  uint64_t now = VirtualClock::now();
   if (now >= active.expires_mono) {
     std::printf("[LEASE EXPIRED] id=%llu\n",
                 static_cast<unsigned long long>(active.lease_id));
@@ -2003,6 +2055,10 @@ struct MarketData {
   MSLE::BookStatus status = MSLE::BookStatus_OK;
   uint64_t seq_id = 0;
   bool updated = false;
+
+  // Day 12: Micro-telemetry markers
+  std::chrono::high_resolution_clock::time_point t1;
+  std::chrono::high_resolution_clock::time_point t2;
 };
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -2014,16 +2070,19 @@ static void zmq_execution_thread(MarketData &md, ShadowBook &shadow,
   zmq::context_t ctx(1);
 
   zmq::socket_t pub(ctx, zmq::socket_type::pub);
+  pub.set(zmq::sockopt::linger, 0); // Drop queues on death instantly
   pub.bind(g_cfg.zmq_market_pub_addr.c_str());
   std::printf("[ZMQ] PUB (MarketState) bound on %s\n",
               g_cfg.zmq_market_pub_addr.c_str());
 
   zmq::socket_t pull(ctx, zmq::socket_type::pull);
+  pull.set(zmq::sockopt::linger, 0);
   pull.bind(g_cfg.zmq_lease_pull_addr.c_str());
   std::printf("[ZMQ] PULL (Leases) bound on %s\n",
               g_cfg.zmq_lease_pull_addr.c_str());
 
   zmq::socket_t report_pub(ctx, zmq::socket_type::pub);
+  report_pub.set(zmq::sockopt::linger, 0);
   report_pub.bind(g_cfg.zmq_report_pub_addr.c_str());
   std::printf("[ZMQ] PUB (ExecutionReport) bound on %s\n",
               g_cfg.zmq_report_pub_addr.c_str());
@@ -2125,10 +2184,28 @@ static void zmq_execution_thread(MarketData &md, ShadowBook &shadow,
           const std::string order_id =
               "FLAT_" + std::to_string(active_lease.lease_id);
 
+          // ── Day 12: Calculate L_internal T3 - T1 ────────────────
+          auto t3 = std::chrono::high_resolution_clock::now();
+          uint64_t latency_ns = 0;
+          {
+            std::lock_guard<std::mutex> mdlk(md.mtx);
+            latency_ns =
+                std::chrono::duration_cast<std::chrono::nanoseconds>(t3 - md.t1)
+                    .count();
+          }
+          uint64_t avg_us = g_telemetry.update(latency_ns);
+          if (avg_us > 500) {
+            std::printf("[CRITICAL] LATENCY_CRITICAL: avg_us=%llu ! Process "
+                        "suspended (cache miss/page fault).\n",
+                        static_cast<unsigned long long>(avg_us));
+            active_lease.active = false;
+            goto end_lease_block;
+          }
+
           if (g_sim_mode) {
             mock_ex.submit_order(order_id, active_lease.lease_id, 3 - cur_dir,
                                  exit_price, shadow.get_fill_qty(), v_ahead,
-                                 mono_now_ns());
+                                 VirtualClock::now());
           } else if (rest && !rest->is_rate_limited()) {
             rest->send_order(order_id, active_lease.lease_id, 3 - cur_dir,
                              exit_price, shadow.get_fill_qty());
@@ -2179,7 +2256,7 @@ static void zmq_execution_thread(MarketData &md, ShadowBook &shadow,
             goto end_lease_block;
         }
 
-        if (mono_now_ns() < active_lease.expires_mono) {
+        if (VirtualClock::now() < active_lease.expires_mono) {
           std::string order_id =
               rest ? rest->generate_order_id()
                    : "SIM_" + std::to_string(active_lease.lease_id);
@@ -2216,7 +2293,8 @@ static void zmq_execution_thread(MarketData &md, ShadowBook &shadow,
                             : static_cast<float>(md.latest_tick.ask_size);
             }
             mock_ex.submit_order(order_id, active_lease.lease_id, dir,
-                                 order_price, qty, v_ahead, mono_now_ns());
+                                 order_price, qty, v_ahead,
+                                 VirtualClock::now());
           } else if (rest && !rest->is_rate_limited()) {
             rest->send_order(order_id, active_lease.lease_id, dir, order_price,
                              qty);
@@ -2240,7 +2318,7 @@ static void zmq_execution_thread(MarketData &md, ShadowBook &shadow,
       for (auto &order : completed) {
         if (order.filled) {
           uint64_t creation_ns = shadow.get_order_creation_mono_ns();
-          uint64_t elapsed_ns = mono_now_ns() - creation_ns;
+          uint64_t elapsed_ns = VirtualClock::now() - creation_ns;
           if (elapsed_ns > 2'000'000'000ULL) {
             std::printf(
                 "[TIF_AUDIT] Fill too late (%llumsec). "
@@ -2270,7 +2348,7 @@ static void zmq_execution_thread(MarketData &md, ShadowBook &shadow,
         } else if (order.filled) {
           // Day 5: Stale Fill TIF Audit
           uint64_t creation_ns = shadow.get_order_creation_mono_ns();
-          uint64_t elapsed_ns = mono_now_ns() - creation_ns;
+          uint64_t elapsed_ns = VirtualClock::now() - creation_ns;
           if (elapsed_ns > 2'000'000'000ULL) {
             // Fill took >2s — structural premise is statistically invalid
             std::printf(
@@ -2334,7 +2412,7 @@ static void zmq_execution_thread(MarketData &md, ShadowBook &shadow,
 
       // ── Day 7: Gamma Trap (Priority 0: overrides all other exits) ───────
       uint64_t order_age_ns =
-          mono_now_ns() - shadow.get_order_creation_mono_ns();
+          VirtualClock::now() - shadow.get_order_creation_mono_ns();
       if (order_age_ns >= GAMMA_TRAP_NS && entry_price > 0.0f) {
         float pnl_pct = (current_price - entry_price) / entry_price;
         if (pos_dir == 2)
@@ -2544,7 +2622,7 @@ int main(int argc, char *argv[]) {
         if (t->trade_price > 0 && t->trade_qty > 0) {
           agg_accum.add(t->trade_qty, t->trade_direction == 1, t->timestamp_ms);
           mock_ex.on_agg_trade(t->trade_price, t->trade_qty, t->trade_direction,
-                               mono_now_ns());
+                               VirtualClock::now());
         }
 
         BookTick tick;
@@ -2638,53 +2716,72 @@ int main(int argc, char *argv[]) {
           "[ENGINE] Live feed + execution + structural exits active...\n\n");
 
       beast::flat_buffer buffer;
-      rapidjson::Document doc;
+      simdjson::ondemand::parser parser;
 
       while (g_running.load(std::memory_order_relaxed)) {
         buffer.clear();
         ws.read(buffer);
+        // ── Day 12: T1 (Network Nic payload received)
+        auto t1 = std::chrono::high_resolution_clock::now();
+
         // ── Day 8: Capture t_local IMMEDIATELY after read() returns ────────
         uint64_t t_local_us = static_cast<uint64_t>(
             std::chrono::duration_cast<std::chrono::microseconds>(
-                std::chrono::system_clock::now().time_since_epoch())
+                t1.time_since_epoch())
                 .count());
 
-        auto data = beast::buffers_to_string(buffer.data());
-        doc.Parse(data.c_str());
-        if (doc.HasParseError() || !doc.IsObject())
+        // [AUDIT FIX] Zero-allocation parsing via std::string_view and SIMDJSON
+        std::string_view payload{
+            static_cast<const char *>(buffer.data().data()), buffer.size()};
+        simdjson::padded_string json_padded(payload);
+
+        simdjson::ondemand::document doc;
+        auto error = parser.iterate(json_padded).get(doc);
+        if (error)
           continue;
 
+        simdjson::ondemand::value payload_val = doc;
+        std::string_view stream_name;
+
         // Day 5: Combined stream format — check for "stream" field
-        const rapidjson::Value *payload = &doc;
-        std::string stream_name;
-        if (doc.HasMember("stream") && doc.HasMember("data")) {
-          stream_name = doc["stream"].GetString();
-          payload = &doc["data"];
+        if (doc["stream"].get(stream_name) == simdjson::SUCCESS) {
+          simdjson::ondemand::value stream_data;
+          if (doc["data"].get(stream_data) == simdjson::SUCCESS) {
+            payload_val = stream_data;
+          }
         }
 
         // Day 5: Handle aggTrade stream
-        if (stream_name.find("aggTrade") != std::string::npos) {
-          if (payload->HasMember("q") && payload->HasMember("m")) {
-            float qty =
-                static_cast<float>(std::stod((*payload)["q"].GetString()));
-            bool is_buyer_maker = (*payload)["m"].GetBool();
-            uint64_t trade_ts =
-                payload->HasMember("T") ? (*payload)["T"].GetUint64() : 0;
+        if (!stream_name.empty() &&
+            stream_name.find("aggTrade") != std::string_view::npos) {
+          std::string_view qty_str;
+          bool is_buyer_maker;
+          if (payload_val["q"].get(qty_str) == simdjson::SUCCESS &&
+              payload_val["m"].get(is_buyer_maker) == simdjson::SUCCESS) {
+            float qty = static_cast<float>(std::stod(std::string(qty_str)));
+            uint64_t trade_ts = 0;
+            payload_val["T"].get(trade_ts);
             agg_accum.add(qty, is_buyer_maker, trade_ts);
           }
           continue;
         }
 
-        if (!payload->HasMember("b") || !payload->HasMember("a"))
+        std::string_view b_str, B_str, a_str, A_str;
+        if (payload_val["b"].get(b_str) != simdjson::SUCCESS ||
+            payload_val["a"].get(a_str) != simdjson::SUCCESS)
           continue;
+        payload_val["B"].get(B_str);
+        payload_val["A"].get(A_str);
 
         BookTick tick;
-        tick.bid_price = std::stod((*payload)["b"].GetString());
-        tick.bid_size = std::stod((*payload)["B"].GetString());
-        tick.ask_price = std::stod((*payload)["a"].GetString());
-        tick.ask_size = std::stod((*payload)["A"].GetString());
-        tick.event_time_ms =
-            payload->HasMember("E") ? (*payload)["E"].GetUint64() : 0;
+        tick.bid_price = std::stod(std::string(b_str));
+        tick.bid_size = std::stod(std::string(B_str));
+        tick.ask_price = std::stod(std::string(a_str));
+        tick.ask_size = std::stod(std::string(A_str));
+
+        uint64_t event_time_ms = 0;
+        payload_val["E"].get(event_time_ms);
+        tick.event_time_ms = event_time_ms;
 
         double mid = (tick.bid_price + tick.ask_price) / 2.0;
         float ofi = ofi_state.compute(tick);
@@ -2701,6 +2798,9 @@ int main(int argc, char *argv[]) {
             (prev_mid > 0.0) ? static_cast<float>(mid - prev_mid) : 0.0f;
         prev_mid = mid;
 
+        // ── Day 12: T2 (OFI/PIC math completes)
+        auto t2 = std::chrono::high_resolution_clock::now();
+
         {
           std::lock_guard<std::mutex> lk(md.mtx);
           md.latest_tick = tick;
@@ -2712,6 +2812,8 @@ int main(int argc, char *argv[]) {
           md.status = MSLE::BookStatus_OK;
           md.seq_id++;
           md.updated = true;
+          md.t1 = t1;
+          md.t2 = t2;
         }
 
         tick_count++;

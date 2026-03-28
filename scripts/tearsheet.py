@@ -14,7 +14,7 @@ REGIME_NAMES = {
     3: "DEAD"
 }
 
-def generate_tearsheet(csv_path="trades.csv"):
+def generate_tearsheet(csv_path="data/trades.csv"):
     if not os.path.exists(csv_path) or os.stat(csv_path).st_size == 0:
         print(f"[ERROR] {csv_path} not found or empty.")
         return
@@ -66,6 +66,6 @@ def generate_tearsheet(csv_path="trades.csv"):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--csv", default="trades.csv", help="Path to trades.csv")
+    parser.add_argument("--csv", default="data/trades.csv", help="Path to trades.csv")
     args = parser.parse_args()
     generate_tearsheet(args.csv)

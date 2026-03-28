@@ -1,189 +1,124 @@
 # MSLE v2 — Unified Market State & Liquidity Engine
 
-**Day 1: The Plumbing & Chaos Test**
+## Executive Summary
 
-IPC layer, state management, and failure detection. Zero trading logic. Zero live data.
+MSLE v2 is an institutional-grade, zero-allocation pipeline meant for high-frequency liquidity sensing, state propagation, and dynamic option execution. The platform tackles structural alpha generation without compromising on safety, using hard-time boundaries and independent failover mechanics for trading on Indian markets (ICICI Breeze & Zerodha Kite) and Crypto integrations.
 
----
+It enforces a multiprocess constraint architecture where memory leaks, IO-lag, and UI hangs are fundamentally separated by design, avoiding systemic failures in critical live money situations.
 
-## Architecture
-
-```
-┌────────────────────┐     ZMQ PUB (5555)    ┌────────────────────────────┐
-│  C++ Chaos Engine  │ ───────────────────▶   │   Python Brain             │
-│  (1kHz Publisher)  │                        │   P1: ZMQ Listener         │
-│                    │     ZMQ PUSH (5556)    │   P2: Scorer/Leaser Stub   │
-│  Lease Validator   │ ◀───────────────────   │   P3: FastAPI WebSocket    │
-│  Chaos Injector    │                        │                            │
-└────────────────────┘                        └──────────┬─────────────────┘
-                                                         │ WebSocket (8000)
-                                                         ▼
-                                              ┌────────────────────────────┐
-                                              │  React Cockpit (Vite)      │
-                                              │  Zustand + Staleness Check │
-                                              │  100ms → STALE overlay     │
-                                              └────────────────────────────┘
-```
-
-## Prerequisites
-
-| Tool | Version | Install (macOS) |
-|------|---------|-----------------|
-| FlatBuffers | ≥ 23.5 | `brew install flatbuffers` |
-| ZeroMQ | ≥ 4.3 | `brew install zeromq cppzmq` |
-| CMake | ≥ 3.16 | `brew install cmake pkg-config` |
-| Python | ≥ 3.11 | `brew install python@3.11` |
-| Node.js | ≥ 18 | `brew install node` |
+For a deeper dive into the system infrastructure, review [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ---
 
-## Build & Run
+## Tech Stack & Dependencies
 
-### 1. Compile FlatBuffers Schema
+*   **Low-Level Ticker/Exec (C++)**: `cppzmq`, `flatbuffers`, `boost` (Beast/WS), `rapidjson`/`simdjson`, `openssl`, `libcurl`
+*   **Analytical Brain (Python)**: `pyzmq`, `flatbuffers`, `fastapi`, `uvicorn`, `websockets`, `numpy`, `numba`, `pandas`, `python-dotenv` 
+*   **Cockpit Visualization (Node/React)**: `react`, `vite`, `zustand`, `lightweight-charts`
+*   **Observability / Persist**: `QuestDB` (UDP over Influx Line Protocol)
 
-```bash
-# From project root
-flatc --cpp --python -o generated/ schema.fbs
+---
+
+## Directory Structure
+
+```text
+Trade/
+├── ARCHITECTURE.md          # Detailed engineering documentation
+├── pyproject.toml           # Python testing and build definitions
+├── config/                  # Fallback runtime JSON configurations 
+├── cpp/                     # High-performance C++ chaos/ingest engine
+├── data/                    # Local cache directory for CSV replays
+├── deploy/                  # Linux systemd shell scripts / runners
+├── python/                  # Python multi-process brain (Analytics, API, SHM)
+│   ├── engine.py            # Primary process entry point
+│   ├── msle_config.py       # Centralized config unifier (.env + json)
+│   └── broker_init.py       # Auth ritual handling script
+├── schema/                  # FlatBuffers definitions (msle.fbs)
+├── scripts/                 # Simulation components & Mock Data generator
+├── tests/                   # Pytest suite categorised by development iteration (Day 1..9)
+└── ui/                      # React-based real-time trading Cockpit 
 ```
 
-This generates:
-- `generated/schema_generated.h` (used by C++)
-- `generated/MSLE/` Python modules (informational — engine.py decodes inline)
+---
 
-### 2. Build C++ Chaos Engine
+## Setup & Installation
+
+### 1. Prerequisites 
+- Recommend **Linux** for kernel tuning (macOS supported natively for dev)
+- `>= Python 3.11`, `>= CMake 3.16`, `>= Node.js 18`
+- `flatc` (FlatBuffers Compiler v23.5+)
+
+### 2. Environment Configuration
+Create a `.env` in the root folder bridging local ports and credentials:
 
 ```bash
-cd cpp
-mkdir -p build && cd build
+# Example .env Layout
+BREEZE_API_KEY="your_breeze_key"
+BREEZE_SESSION_TOKEN="daily_breeze_session"
+
+KITE_API_KEY="your_kite_key"
+KITE_ACCESS_TOKEN="daily_kite_access"
+
+# Port Routing
+ZMQ_PORT_MARKET_PUB=5555
+ZMQ_PORT_LEASE_PULL=5556
+ZMQ_PORT_REPORT_PUB=5557
+ZMQ_PORT_AUTH_PULL=5558
+
+# Strategy Tuning
+SHM_NAME="msle_v2_state"
+MSLE_SCORE_THRESHOLD=75.0
+
+# Optional Infrastructure 
+QUESTDB_HOST="127.0.0.1"
+QUESTDB_PORT=9009
+```
+
+### 3. Build Subsystems
+
+**Compile Global Object Schemas (FlatBuffers)**:
+```bash
+flatc --cpp --python -o cpp/generated/ schema/msle.fbs
+# Also generate the python imports:
+flatc --python -o python/ schema/msle.fbs
+```
+
+**Build C++ HFT Component**:
+```bash
+cd cpp && mkdir -p build && cd build
 cmake ..
 make -j$(nproc 2>/dev/null || sysctl -n hw.ncpu)
 ```
 
-### 3. Install Python Dependencies
-
+**Install Python Dependencies**:
 ```bash
 cd python
+python3 -m venv venv
+source venv/bin/activate
 pip install -r requirements.txt
 ```
 
-### 4. Install React UI Dependencies
-
+**Install React Dashboard**:
 ```bash
-cd ui
-npm install
-```
-
-### 5. Run the Full Stack
-
-Open **three terminal windows**:
-
-**Terminal 1 — C++ Engine:**
-```bash
-cd cpp/build
-./chaos_engine
-```
-
-**Terminal 2 — Python Brain:**
-```bash
-cd python
-python engine.py
-```
-
-**Terminal 3 — React UI:**
-```bash
-cd ui
+cd ui && npm install
+# Run dashboard component locally
 npm run dev
 ```
 
-Open `http://localhost:5173` in your browser.
+---
+
+## Core Operational Flow
+
+1. **Morning Ritual** (`08:30 IST`): Run `cd python && python broker_init.py` to negotiate OAuth handshakes with both brokers, compile an instrument master payload and dispatch the credentials via ZMQ to C++.
+2. **Cold Start**: Run `cpp/build/chaos_engine`. The process validates memory locking attributes, pre-allocates SPSC bounds, binds to internal queues and begins tracking the global state, publishing flatbuffers to `ZMQ 5555`. 
+3. **Analytics Spinup**: Run `cd python && python engine.py`. Launches 5 explicit Sub-Processes bridging python calculation over NumPy loops, directly exposing POSIX mapped arrays for the Vite dashboard. React polling handles UI rendering completely separated from trading bottlenecks.
 
 ---
 
-## Chaos Injection Flags
+## Testing & Continuous Integration
 
-Run the C++ engine with any combination:
-
+*   **Unit & Inter-Process Assertions**: Written entirely in Pytest within `tests/`. Designed to emulate chaos conditions (e.g., dropping sequence IDs, forcing negative SHM reads). Run validation via:
 ```bash
-# Inject sequence gaps (Python detects → SEQ_GAP → UI turns gray)
-./chaos_engine --drop-seq
-
-# Inject 200ms delay (React detects > 100ms → STALE overlay)
-./chaos_engine --delay-ms=200
-
-# Corrupt OFI with NaN (UI shows "NaN" in red)
-./chaos_engine --corrupt-ofi
-
-# Internally replay a stale lease (tests rejection logic)
-./chaos_engine --replay-lease
-
-# All chaos at once
-./chaos_engine --drop-seq --delay-ms=150 --corrupt-ofi --replay-lease
+pytest -q tests/
 ```
-
----
-
-## Kill Test — The Critical Proof
-
-This proves the C++ engine safely locks when Python dies mid-lease.
-
-### Steps:
-
-1. **Start C++ engine** (Terminal 1): `cd cpp/build && ./chaos_engine`
-2. **Start Python brain** (Terminal 2): `cd python && python engine.py`
-3. **Start React UI** (Terminal 3): `cd ui && npm run dev`
-4. **Observe** the React UI at `localhost:5173` — numbers updating, no gray overlay.
-5. **Kill Python** in Terminal 2: `Ctrl+C` or `kill -9 $(pgrep -f engine.py)`
-
-### Expected Result:
-
-| Component | Behavior |
-|-----------|----------|
-| **C++ Engine** | Prints `LEASE EXPIRED` within 500ms (monotonic clock expires the last lease). Continues running but accepts no new leases. |
-| **React UI** | Snaps to gray overlay within 100ms. Shows **"DATA STALE / TRADING LOCKED"**. All numbers freeze at last known values. |
-| **Python** | Dead. SharedMemory may linger — next `engine.py` launch auto-cleans it. |
-
-### Why This Works:
-
-- Lease expiry is **monotonic-only** (`std::chrono::steady_clock`), not wall-clock.
-- Python death means no new leases arrive → C++ just expires the last one.
-- React's 50ms staleness check detects the data gap independently.
-- No component trusts another — each has its own failure detection.
-
----
-
-## Key Design Decisions
-
-| Decision | Rationale |
-|----------|-----------|
-| **ZMQ_CONFLATE on SUB** | Drop backlogs. We always want the latest tick, never a stale queue. |
-| **SharedMemory (not pipes/queues)** | Zero-copy IPC between Python processes. Fixed struct layout. |
-| **Monotonic lease expiry** | Wall clocks can be adjusted (NTP, manual). `steady_clock` cannot. |
-| **No asyncio for ingestion** | `multiprocessing` gives true process isolation. ZMQ handles the event loop. |
-| **No UI animations** | Safety UI must snap instantly. Animations hide state transition latency. |
-| **50ms staleness check** | 100ms threshold needs at least 2x sampling rate to avoid aliasing. |
-
----
-
-## File Structure
-
-```
-Trade/
-├── schema.fbs                 # FlatBuffers IDL
-├── README.md                  # This file
-├── cpp/
-│   ├── CMakeLists.txt         # CMake build
-│   └── main.cpp               # Chaos engine
-├── python/
-│   ├── engine.py              # Multiprocessing brain
-│   └── requirements.txt       # Python deps
-└── ui/
-    ├── package.json           # Vite + React + Zustand
-    ├── vite.config.js
-    ├── index.html
-    └── src/
-        ├── main.jsx
-        ├── App.jsx
-        ├── index.css
-        ├── Terminal.jsx       # Cockpit component
-        └── Terminal.css       # Terminal styles
-```
+*   **Virtual Clocks & Deterministic Checks**: You can launch the system using `--sim` flags to avoid network IO. Accompanied by the `scripts/generate_mock_data.py` routine, the simulation feeder pushes consistent replay ticks across dummy time-bands, guaranteeing alpha metrics match deterministic test runs accurately spanning versions.

@@ -407,6 +407,68 @@
                 "graphMode": "area",
                 "justifyMode": "auto"
             }
+        },
+        {
+            "id": 5,
+            "title": "C++ Speed (L_internal)",
+            "description": "A time-series graph of internal latency in microseconds.",
+            "type": "timeseries",
+            "gridPos": { "h": 8, "w": 8, "x": 0, "y": 24 },
+            "targets": [
+                {
+                    "refId": "A",
+                    "rawSql": "SELECT timestamp, internal_latency_us FROM msle_metrics WHERE $__timeFilter(timestamp) ORDER BY timestamp",
+                    "format": "time_series"
+                }
+            ]
+        },
+        {
+            "id": 6,
+            "title": "Python Health (GC Pauses)",
+            "description": "A scatter plot showing Python GC pause durations in ms.",
+            "type": "timeseries",
+            "gridPos": { "h": 8, "w": 8, "x": 8, "y": 24 },
+            "targets": [
+                {
+                    "refId": "A",
+                    "rawSql": "SELECT timestamp, gc_pause_ms FROM python_health WHERE $__timeFilter(timestamp) ORDER BY timestamp",
+                    "format": "time_series"
+                }
+            ],
+            "fieldConfig": {
+                "defaults": {
+                    "custom": {
+                        "drawStyle": "points",
+                        "pointSize": 5
+                    }
+                }
+            }
+        },
+        {
+            "id": 7,
+            "title": "AI Drift (SR: Expected vs Realized)",
+            "description": "A gauge showing Expected vs. Realized Sharpe Ratio.",
+            "type": "gauge",
+            "gridPos": { "h": 8, "w": 8, "x": 16, "y": 24 },
+            "targets": [
+                {
+                    "refId": "A",
+                    "rawSql": "SELECT timestamp, realized_sr FROM ai_drift WHERE $__timeFilter(timestamp) ORDER BY timestamp DESC LIMIT 1",
+                    "format": "time_series"
+                }
+            ],
+            "fieldConfig": {
+                "defaults": {
+                    "min": 0, "max": 3.0,
+                    "thresholds": {
+                        "mode": "absolute", 
+                        "steps": [
+                             { "color": "red", "value": null }, 
+                             { "color": "green", "value": 1.5 }
+                        ]
+                    }
+                }
+            }
         }
     ],
     "templating": {

@@ -21,7 +21,7 @@ find_program(FLATC_EXECUTABLE
     REQUIRED
 )
 
-set(SCHEMA_FILE ${CMAKE_SOURCE_DIR}/../schema.fbs)
+set(SCHEMA_FILE ${CMAKE_SOURCE_DIR}/../schema/msle.fbs)
 set(GENERATED_DIR ${CMAKE_BINARY_DIR}/generated)
 
 file(MAKE_DIRECTORY ${GENERATED_DIR})
@@ -61,6 +61,16 @@ find_path(RAPIDJSON_INCLUDE_DIR
     HINTS /opt/homebrew/include /usr/local/include /usr/include
 )
 
+# Simdjson
+find_path(SIMDJSON_INCLUDE_DIR
+    NAMES simdjson.h
+    HINTS /opt/homebrew/include /usr/local/include /usr/include
+)
+find_library(SIMDJSON_LIBRARY
+    NAMES simdjson
+    HINTS /opt/homebrew/lib /usr/local/lib /usr/lib
+)
+
 # FlatBuffers headers (runtime)
 find_path(FLATBUFFERS_INCLUDE_DIR
     NAMES flatbuffers/flatbuffers.h
@@ -86,6 +96,7 @@ target_include_directories(chaos_engine PRIVATE
     ${GENERATED_DIR}
     ${BOOST_INCLUDE_DIR}
     ${RAPIDJSON_INCLUDE_DIR}
+    ${SIMDJSON_INCLUDE_DIR}
     ${FLATBUFFERS_INCLUDE_DIR}
     ${CPPZMQ_INCLUDE_DIR}
 )
@@ -94,6 +105,7 @@ target_link_libraries(chaos_engine PRIVATE
     PkgConfig::ZMQ
     OpenSSL::SSL
     OpenSSL::Crypto
+    ${SIMDJSON_LIBRARY}
 )
 
 # libcurl for async REST execution (Day 3)

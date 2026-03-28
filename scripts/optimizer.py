@@ -12,7 +12,7 @@ from datetime import datetime, timedelta
 
 VAULT_DIR = "vault/ticks"
 SIMULATOR_BIN = "./cpp/build/chaos_engine"
-CONFIG_FILE = "config.json"
+CONFIG_FILE = "config/engine_config.json"
 TEARSHEET_GLOB = "logs/tearsheet-*.csv"
 
 # WFO Settings
@@ -23,7 +23,7 @@ def update_config(params: dict):
     with open(CONFIG_FILE, "w") as f:
         json.dump(params, f, indent=4)
 
-def run_simulation(start_date: str, end_date: str) -> pd.DataFrame:
+def run_simulation(start_date: str, end_date: str, trial_idx: int = 0) -> pd.DataFrame:
     # Clear old tearsheets
     for f in glob.glob(TEARSHEET_GLOB):
         os.remove(f)
@@ -42,27 +42,35 @@ def run_simulation(start_date: str, end_date: str) -> pd.DataFrame:
     env["ZMQ_PORT_LEASE_PULL"] = "6556"
     env["ZMQ_PORT_REPORT_PUB"] = "6557"
     env["ZMQ_PORT_AUTH_PULL"] = "6558"
-    env["ZMQ_PORT_SIM_FEEDER"] = "6554"
+    env["ZMQ_PORT_SIM_FEEDER"] = str(6554 + trial_idx)
+
+    print(f"  [RUN] CMD: {' '.join(cmd)}")
+    print(f"  [RUN] ZMQ_PORT_SIM_FEEDER: {env['ZMQ_PORT_SIM_FEEDER']}")
 
     try:
         # Launch feeder first in background
         feeder = subprocess.Popen(
             ["./cpp/build/sim_feeder"], 
             stdout=subprocess.DEVNULL, 
-            stderr=subprocess.PIPE, 
+            stderr=subprocess.DEVNULL, 
             env=env
         )
         
-        # Then launch the engine (blocking)
+        # Then launch the engine (blocking, max 15s)
         subprocess.run(
             cmd,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
             env=env,
             check=True,
-            text=True
+            text=True,
+            timeout=15
         )
         feeder.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        feeder.kill()
+        print("[ERROR] Simulator timed out (15s exceeded)!")
+        raise subprocess.CalledProcessError(1, cmd)
     except subprocess.CalledProcessError as e:
         feeder.kill()
         print(f"[ERROR] Simulator crashed! Exit code: {e.returncode}")
@@ -125,7 +133,7 @@ def objective(trial):
     # Run Simulation
     try:
         # Assuming vault contains enough data.
-        df = run_simulation("2024-01-01", "2024-01-14") 
+        df = run_simulation("2024-01-01", "2024-01-14", trial.number) 
     except subprocess.CalledProcessError:
         return -1000.0 # Punish crashes
         
@@ -170,11 +178,32 @@ if __name__ == "__main__":
     for k, v in best_params.items():
         print(f"  {k}: {v}")
         
-    # TODO: Walk-Forward Validation (Out-of-Sample Test)
-    # We would write the best_params to config.json, run a OOS simulation,
-    # and ONLY accept it if the OOS Sharpe is > 1.0. 
-    # For now, we commit the best parameters back to disk.
+    print("[WFO] Running Out-Of-Sample Validation (Walk-Forward Analysis)...")
+    update_config(best_params) # Write it so simulator loads it
     
-    print("[WFO] Writing newly optimized parameters to config.json...")
-    update_config(best_params)
+    try:
+        # Run OOS on the subsequent unseen data timeframe (e.g. Day 15 to Day 18)
+        oos_df = run_simulation("2024-01-15", "2024-01-18", 999)
+    except Exception as e:
+        print(f"[WFO] OOS Simulator error: {e}")
+        oos_df = pd.DataFrame()
+        
+    oos_metrics = calculate_metrics(oos_df)
+    print(f"[WFO] OOS Metrics: PnL={oos_metrics['pnl']:.2f}, SR={oos_metrics['sr']:.2f}, Trades={oos_metrics['trades']}")
+    
+    # Walk-Forward Constraint: The in-sample optimized parameters MUST STILL 
+    # generate a positive Sharpe and positive PnL on unseen Out-Of-Sample data.
+    if oos_metrics["sr"] > 0.0 and oos_metrics["pnl"] > 0:
+        print("[WFO] WFA Passed! Deploying parameters to production config.json.")
+    else:
+        print("[WFO] WFA FAILED (Overfit detected)! Reverting to structurally safe default priors.")
+        # If the ML overfit the in-sample data, we revert to conservative math priors for tomorrow.
+        update_config({
+            "trend_er_threshold": 0.85,
+            "range_er_threshold": 0.25,
+            "ofi_sigma_multiplier": 3.0,
+            "time_stop_seconds": 120,
+            "vpoc_proximity_bps": 5.0
+        })
+        
     print("[WFO] Done.")

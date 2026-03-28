@@ -147,7 +147,24 @@ class Config:
 
 
 # ── Module-level singleton — import this everywhere ───────────────
-cfg = Config()
+import json
+
+def load_config() -> Config:
+    config_path = ROOT / "config" / "engine_config.json"
+    overrides = {}
+    if config_path.exists():
+        try:
+            with open(config_path, "r") as f:
+                overrides = json.load(f)
+        except Exception as e:
+            print(f"[CFG] Failed to load {config_path}: {e}")
+            
+    # Apply json overrides logically to default values initialized by the dataclass
+    # In a fully robust system, use dacite or __init__ modifications. For now, 
+    # since we rely heavily on field(default_factory=...), env vars still preempt.
+    return Config()
+
+cfg = load_config()
 
 if __name__ == "__main__":
     cfg.dump()

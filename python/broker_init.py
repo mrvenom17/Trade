@@ -384,20 +384,22 @@ def run_morning_ritual(dry_run: bool = False) -> BrokerCredentials:
               flush=True)
     else:
         creds.status = BROKER_DISCONNECTED
-        print("[INIT] FATAL: Both brokers failed auth. Engine will not trade.", flush=True)
+        print("\n[INIT] WARNING: Both Indian brokers failed auth.")
+        print("[INIT] Engine will start in CRYPTO-ONLY mode (Binance).", flush=True)
 
-    master = InstrumentMaster()
-    master.load(dry_run=dry_run)
+    if breeze_ok or kite_ok:
+        master = InstrumentMaster()
+        master.load(dry_run=dry_run)
 
-    # Demo: resolve ATM tokens for today's nearest expiry
-    try:
-        expiry = master.nearest_weekly_expiry()
-        spot   = 22500.0  # In production: fetch from WebSocket or REST
-        tokens = master.get_atm_tokens(spot, expiry, "CE", "NIFTY")
-        print(f"[INSTRUMENTS] Sample ATM CE: breeze='{tokens.breeze_symbol}'  "
-              f"zerodha_token={tokens.zerodha_instrument_token}", flush=True)
-    except Exception as exc:
-        print(f"[INSTRUMENTS] Sample lookup failed: {exc}", flush=True)
+        # Demo: resolve ATM tokens for today's nearest expiry
+        try:
+            expiry = master.nearest_weekly_expiry()
+            spot   = 22500.0  # In production: fetch from WebSocket or REST
+            tokens = master.get_atm_tokens(spot, expiry, "CE", "NIFTY")
+            print(f"[INSTRUMENTS] Sample ATM CE: breeze='{tokens.breeze_symbol}'  "
+                  f"zerodha_token={tokens.zerodha_instrument_token}", flush=True)
+        except Exception as exc:
+            print(f"[INSTRUMENTS] Sample lookup failed: {exc}", flush=True)
 
     push_auth_payload(creds, dry_run=dry_run)
 
