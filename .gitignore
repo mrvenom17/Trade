@@ -1,6 +1,9 @@
-# MSLE v2 — gitignore
 .env
+.DS_Store
 __pycache__/
 *.pyc
-build/
-*.bin
+.venv/
+
+# runtime state
+config/kite_access_token
+data/msle_wal.duckdb*

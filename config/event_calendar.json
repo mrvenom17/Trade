@@ -1,0 +1,10 @@
+{
+  "_note": "ISO dates, IST. rbi_policy = MPC decision day (halt until 11:00). budget/election/nse_holidays/special_sessions = no trading all day. RBI FY27 schedule per RBI press release of 23-Mar-2026; NSE 2026 equity-derivatives holidays; the 2027 NSE list and the 2027 Budget date are not yet official — add them when published.",
+  "rbi_policy": ["2026-04-08", "2026-06-05", "2026-08-05", "2026-10-07", "2026-12-04", "2027-02-05"],
+  "budget": ["2027-02-01"],
+  "election": [],
+  "nse_holidays": ["2026-01-15", "2026-01-26", "2026-03-03", "2026-03-26", "2026-03-31", "2026-04-03",
+                   "2026-04-14", "2026-05-01", "2026-05-28", "2026-06-26", "2026-09-14", "2026-10-02",
+                   "2026-10-20", "2026-11-10", "2026-11-24", "2026-12-25"],
+  "special_sessions": ["2026-11-08"]
+}
