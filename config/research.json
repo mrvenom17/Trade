@@ -1,0 +1,47 @@
+{
+  "timeframe_min": 5,
+  "atr_period": 14,
+  "displacement_k": 1.5,
+
+  "sl_atr": 1.5,
+  "tp_atr": 2.25,
+  "max_hold_min": 60,
+
+  "spread_floor": 0.10,
+  "commission_per_lot": 7.0,
+  "contract_size": 100,
+
+  "train": "6mo",
+  "test": "1mo",
+  "embargo_h": 24,
+  "val_frac": 0.2,
+  "min_val_trades": 20,
+  "p_grid": [0.35, 0.70, 0.01],
+
+  "lgbm": {
+    "objective": "binary",
+    "max_depth": 4,
+    "num_leaves": 15,
+    "learning_rate": 0.03,
+    "n_estimators": 300,
+    "min_child_samples": 50,
+    "reg_alpha": 1.0,
+    "reg_lambda": 5.0,
+    "subsample": 0.8,
+    "subsample_freq": 1,
+    "colsample_bytree": 0.8,
+    "random_state": 7,
+    "n_jobs": 4,
+    "verbose": -1
+  },
+
+  "promotion": {
+    "mc_iterations": 10000,
+    "mc_seed": 7,
+    "block_len": 0,
+    "mdd95_max_pct": 6.0,
+    "ruin_pct": 8.0,
+    "ror_max": 0.05,
+    "min_oos_trades": 100
+  }
+}

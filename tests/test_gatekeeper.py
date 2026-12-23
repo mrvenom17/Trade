@@ -5,7 +5,7 @@ import pytest
 from conftest import SUM, WIN, Rig, at
 from msle import broker as m
 from msle.models import State
-from msle.risk_gatekeeper import day_start, flat_required, in_rollover, in_session
+from msle.sessions import day_start, flat_required, in_rollover, in_session
 
 
 # ---- calendar ------------------------------------------------------------------------------

@@ -70,3 +70,28 @@ FLATTENING: kill, daily lock, or flat_required(now) with positions/orders open.
 `events(ts, kind, data)` — kinds: `decision`, `fill` (with slippage), `exec_retry`, `exec_error`,
 `flatten`, `closed`, `lock`, `kill`, `kill_reset`, `day_reset`, `reconcile`, `state`.
 `state(k, v)` — the gatekeeper's persisted fields.
+
+## Research pipeline (macOS)
+
+```
+Dukascopy M1 bid/ask ─► 5M mid bars ─► features (msle/features.py) ─► displacement signals in session
+        │                                                                      │
+        └──────────── triple barrier on M1 bid/ask (entry at next open, SL first on ties) ◄─┘
+                                         │
+             purged/embargoed WFO (6mo train → 1mo test) ─► OOS trades ─► account sim (gatekeeper rules)
+                                         │                                       │
+                  final fit on latest 6mo ─► challenger.onnx + json ◄── Monte Carlo gate ─► --promote
+```
+
+- **Parity:** research and live call the same `bar_features` and `displacement.sides`. Values at bar t
+  use only bars ≤ t, and the last `WARMUP_BARS` (600) bars reproduce full-history values (both tested).
+- **Features (`FEATURES` order):** side, body/ATR, bar efficiency, GK vol (20), GK vol ratio (20/100),
+  spread/ATR, session-VWAP z (resets 17:00 NY; volume-0 falls back to equal weight), sin/cos of the
+  UTC close minute, distance to the nearest unmitigated bullish / bearish Order Block (±10 ATR cap
+  when none). Tick velocity waits for captured MT5 ticks.
+- **Labels:** 1 = TP before SL. SL / vertical (60 min, or the hard flatten if sooner) = 0. r_net = R after
+  spread and commission ($7/lot = 0.07/oz).
+- **Purge:** a training event is dropped unless its label window ends before test start − 24 h.
+- **Threshold:** maximises mean net R on the last 20% of training (purged), with at least `min_val_trades`.
+- **Promotion:** MC gate (≥ 100 OOS trades, MDD95 ≤ 6%, P(touch −8%) ≤ 5%, Sharpe 5th pct > 0),
+  then net EV, PF and MDD95 better than the current champion's stored figures.

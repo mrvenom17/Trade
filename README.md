@@ -12,8 +12,8 @@ the ZeroMQ/FlatBuffers/Redis multi-process stack and the React cockpit.
 
 | Phase | Scope | State |
 | :-- | :-- | :-- |
-| 1 | 6-gate Risk Gatekeeper, MT5 executor, mock MT5, SQLite journal | **done** (tests pass on macOS) |
-| 2 | Research lab: Dukascopy ingest, features, triple-barrier, purged WFO LightGBM, Monte Carlo, ONNX export | next |
+| 1 | 6-gate Risk Gatekeeper, MT5 executor, mock MT5, SQLite journal | **done** |
+| 2 | Research lab: Dukascopy ingest, features, triple-barrier, purged WFO LightGBM, Monte Carlo, ONNX export | **built**, tested on synthetic data; first real run pending the data download |
 | 3 | Live asyncio engine, real `MetaTrader5` adapter, Telegram alerts + `/kill`, Windows NSSM deploy, 2-week demo | |
 | 4 | Cockpit UI | after Phase 3 is stable on demo |
 
@@ -22,6 +22,7 @@ the ZeroMQ/FlatBuffers/Redis multi-process stack and the React cockpit.
 ```text
 config/risk_limits.json      prop-firm caps, sizing, spread filter (all gatekeeper parameters)
 config/session_xauusd.json   London windows, 5 PM New York rollover blackout, hard flatten time
+config/research.json         trigger, barrier geometry, costs, WFO windows, LightGBM, promotion gate
 python/msle/
   models.py                  OrderIntent, Decision, Fill, Tick, State
   config.py                  JSON → frozen dataclasses, with sanity checks
@@ -30,19 +31,41 @@ python/msle/
   broker.py                  the MetaTrader5 calls we use (Protocol + constants)
   mock_mt5.py                in-memory MT5: fills, SL/TP, gaps, slippage, failure injection
   journal.py                 SQLite event log + persisted gatekeeper state
-  features.py                Garman-Klass (salvaged)
+  sessions.py                session windows, rollover, trading-day reset, flatten rule (live + research)
+  features.py                stationary features shared by research and live (no lookahead)
+  strategies/displacement.py Stage A: 5M body > 1.5·ATR14 in session
   strategies/                pure triggers; may not import the broker (enforced by a test)
-research/legacy/             NIFTY engine + polars/numba walk-forward backtester, kept for Phase 2
-tests/                       pytest: gates, calendar/DST, restarts, chaos on the executor
+research/
+  dukascopy_ingest.py        Dukascopy M1 bid/ask (or ticks) → research/data/*.parquet, cached, rate-limited
+  backtest.py                loading, 5M bars, WFO windows, metrics, gatekeeper-rules account sim
+  triple_barrier.py          numba barrier resolution on M1 bid/ask, live SL/TP geometry, net of costs
+  walk_forward.py            purged + embargoed WFO LightGBM meta-labeler, threshold selection
+  monte_carlo.py             10,000-path block bootstrap: MDD95/99, risk of ruin, Sharpe CI, gate
+  export_onnx.py             challenger.onnx + metadata, parity check, --promote to champion
+models/                      champion.onnx + metadata.json (committed when promoted)
+tests/                       pytest: gates, calendar/DST, restarts, executor chaos, features, barriers, pipeline
 ```
 
 ## Setup and tests
 
 ```bash
 uv venv -p 3.12 .venv && source .venv/bin/activate
-uv pip install -e '.[dev]'
+uv pip install -e '.[research,dev]'      # macOS: brew install libomp (LightGBM)
 pytest -q
 ```
+
+## Research loop (macOS)
+
+```bash
+python research/dukascopy_ingest.py --from 2025-01-01 --to 2026-11-30   # slow: Dukascopy throttles (~40 s/file)
+python research/walk_forward.py          # OOS folds, primary-only vs meta-filtered account sims
+python research/monte_carlo.py           # MC gate on the meta-filtered OOS trades
+python research/export_onnx.py --promote # challenger → champion only if every gate passes
+```
+
+Dukascopy spreads (median ~0.5 on XAUUSD) are wider than a raw-spread prop account's, so
+research costs are conservative, and the account sim leaves out the absolute spread gate
+(35 points would reject every Dukascopy bar).
 
 ## Risk rules (defaults, all in `config/`)
 

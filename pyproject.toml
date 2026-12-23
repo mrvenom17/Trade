@@ -1,18 +1,21 @@
 [project]
 name = "msle"
-version = "3.0.0a1"
+version = "3.0.0a2"
 requires-python = ">=3.12"
 dependencies = [
     "numpy>=1.26",
+    "numba>=0.60",
+    "onnxruntime>=1.18",
     "tzdata",          # zoneinfo has no system tz database on Windows
 ]
 
 [project.optional-dependencies]
+research = ["polars>=1.0", "lightgbm>=4.3", "onnxmltools>=1.12", "onnx>=1.16"]   # macOS: brew install libomp
 dev = ["pytest>=8"]
 
 [tool.setuptools.packages.find]
 where = ["python"]
 
 [tool.pytest.ini_options]
-pythonpath = ["python"]
+pythonpath = ["python", "research", "tests"]
 testpaths = ["tests"]

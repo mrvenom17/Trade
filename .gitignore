@@ -9,3 +9,4 @@ __pycache__/
 # runtime state
 data/*.sqlite*
 research/data/
+research/out/
