@@ -24,8 +24,8 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "python"))
-from engine import (HOLD, MAKER, SESSION_CLOSE_MIN, SESSION_OPEN_MIN, TAKER, _rstd,  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from engine_nifty import (HOLD, MAKER, SESSION_CLOSE_MIN, SESSION_OPEN_MIN, TAKER, _rstd,  # noqa: E402
                     build_features, bvc_delta, frac_left, friction_gate, garman_klass, har_design, har_fit, har_forecast,
                     kalman_run, leg_cost, njit, ou_fit, target_lots, var_lots)
 

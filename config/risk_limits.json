@@ -1,0 +1,27 @@
+{
+  "symbol": "XAUUSD",
+  "magic": 330303,
+  "initial_balance": 100000,
+
+  "daily_loss_pct": 2.0,
+  "overall_loss_pct": 8.0,
+  "day_reset_tz": "America/New_York",
+  "day_reset_time": "17:00",
+
+  "max_consecutive_losses": 3,
+
+  "spread_median_mult": 1.5,
+  "max_spread_points": 35,
+  "spread_window_s": 900,
+  "spread_min_samples": 100,
+
+  "risk_per_trade_pct": 0.5,
+  "kelly_fraction": 0.25,
+  "sl_atr_min": 0.5,
+  "sl_atr_max": 4.0,
+  "sl_slippage_mult": 1.5,
+  "commission_per_lot": 7.0,
+  "max_volume": 5.0,
+
+  "max_intent_age_s": 5
+}

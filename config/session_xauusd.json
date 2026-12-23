@@ -1,0 +1,13 @@
+{
+  "tz": "Europe/London",
+  "weekdays": [0, 1, 2, 3, 4],
+  "windows": [["08:00", "11:00"], ["13:00", "16:30"]],
+
+  "rollover_tz": "America/New_York",
+  "rollover_time": "17:00",
+  "rollover_before_min": 30,
+  "rollover_after_min": 60,
+
+  "flatten_tz": "UTC",
+  "flatten_time": "20:30"
+}

@@ -1,0 +1,18 @@
+[project]
+name = "msle"
+version = "3.0.0a1"
+requires-python = ">=3.12"
+dependencies = [
+    "numpy>=1.26",
+    "tzdata",          # zoneinfo has no system tz database on Windows
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[tool.setuptools.packages.find]
+where = ["python"]
+
+[tool.pytest.ini_options]
+pythonpath = ["python"]
+testpaths = ["tests"]

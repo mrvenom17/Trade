@@ -1,8 +1,0 @@
-# Python 3.12
-numpy>=1.26
-numba>=0.60
-polars>=1.0
-duckdb>=1.0
-uvloop>=0.19
-kiteconnect>=5.0
-requests>=2.31

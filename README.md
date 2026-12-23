@@ -1,48 +1,69 @@
-# MSLE v3 — NIFTY / BANKNIFTY futures desk
+# MSLE v3 — XAUUSD Market State & Liquidity Engine
 
-A single-instrument intraday futures strategy for Zerodha Kite. It is one Python 3.12 process on a uvloop event loop. Order flow (CVD) and VWAP mean reversion feed a Kalman alpha. A cost gate decides whether to cross the spread, rest a passive order or do nothing. The position decays to flat by 15:15 IST.
+An intraday Spot Gold (XAUUSD) system for MetaTrader 5, built for prop-firm evaluations
+(FundingPips 2-Step Flex / FTMO-style rules). Research and training run on macOS. Live execution
+runs on a Windows VPS as one asyncio process with a hard split between Strategy, Risk Gatekeeper
+and MT5 Executor.
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for the models, data flow and failure handling.
+The full target design is in [docs/blueprint.md](docs/blueprint.md). v1 deliberately leaves out
+the ZeroMQ/FlatBuffers/Redis multi-process stack and the React cockpit.
 
+## Status
+
+| Phase | Scope | State |
+| :-- | :-- | :-- |
+| 1 | 6-gate Risk Gatekeeper, MT5 executor, mock MT5, SQLite journal | **done** (tests pass on macOS) |
+| 2 | Research lab: Dukascopy ingest, features, triple-barrier, purged WFO LightGBM, Monte Carlo, ONNX export | next |
+| 3 | Live asyncio engine, real `MetaTrader5` adapter, Telegram alerts + `/kill`, Windows NSSM deploy, 2-week demo | |
+| 4 | Cockpit UI | after Phase 3 is stable on demo |
+
+## Layout
+
+```text
+config/risk_limits.json      prop-firm caps, sizing, spread filter (all gatekeeper parameters)
+config/session_xauusd.json   London windows, 5 PM New York rollover blackout, hard flatten time
+python/msle/
+  models.py                  OrderIntent, Decision, Fill, Tick, State
+  config.py                  JSON → frozen dataclasses, with sanity checks
+  risk_gatekeeper.py         the six gates, state machine, daily baseline, locks, EOD flatten
+  executor.py                server-side SL/TP bracket orders, retries, idempotency, flatten
+  broker.py                  the MetaTrader5 calls we use (Protocol + constants)
+  mock_mt5.py                in-memory MT5: fills, SL/TP, gaps, slippage, failure injection
+  journal.py                 SQLite event log + persisted gatekeeper state
+  features.py                Garman-Klass (salvaged)
+  strategies/                pure triggers; may not import the broker (enforced by a test)
+research/legacy/             NIFTY engine + polars/numba walk-forward backtester, kept for Phase 2
+tests/                       pytest: gates, calendar/DST, restarts, chaos on the executor
 ```
-python/engine.py      event loop, bar synthesizer, models, risk, decisions
-python/ems.py         execution router: Kite orders, retries, reconciliation
-python/wal.py         DuckDB write-ahead log (orders, fills, kill switches)
-scripts/backtest.py   polars/numba walk-forward backtester
-config/event_calendar.json   RBI / Budget / holiday halts
-```
 
-## Setup
+## Setup and tests
 
 ```bash
 uv venv -p 3.12 .venv && source .venv/bin/activate
-uv pip install -r python/requirements.txt
-cp .env.example .env            # fill KITE_API_KEY etc.
+uv pip install -e '.[dev]'
+pytest -q
 ```
 
-Each morning, write that day's Kite access token to `config/kite_access_token`. The engine reloads it when the file changes.
+## Risk rules (defaults, all in `config/`)
 
-## Run
-
-```bash
-set -a; source .env; set +a
-python python/engine.py                    # live
-python python/engine.py --reset-kill       # clear kill switches; only 09:00–09:15 IST, engine stopped
-```
-
-## Verify
-
-```bash
-cd python && python engine.py --selftest && python ems.py      # math + execution checks (no network)
-python scripts/backtest.py --data data/ohlcv_1min.csv --train 10d --test 5d   # smoke run on bundled synthetic data
-python scripts/backtest.py --data <nifty_fut_1min.parquet>      # real run: 6mo train / 1mo test
-```
-
-The backtester expects a continuous front-month futures series with the columns `timestamp, open, high, low, close, volume`. The repo doesn't include one. Pass `--lot` to match the lot size in force for your data period: NIFTY was 75 from late 2024 and 65 from January 2026.
+- **Daily loss:** 2.0% below `max(balance, equity)` at the trading-day reset. The reset is
+  17:00 New York, which equals 00:00 in UTC+2 (winter) / UTC+3 (summer) platform time.
+  Floating PnL counts. A breach flattens everything and locks entries until the next reset.
+- **Overall loss:** equity at or below 92% of `initial_balance` (static) kills trading until a manual reset.
+- **Tilt:** 3 consecutive losing trades lock the rest of the day.
+- **Spread:** reject when the spread exceeds 35 points or 1.5× the 15-minute rolling median.
+  Entries wait until 100 spread samples have been seen.
+- **Sizing:** 0.5% risk per trade, optionally scaled down by quarter-Kelly from the model's
+  probability. The stop must be within 0.5–4 ATR. The size is also capped so that a stop filled at
+  1.5× its distance still can't breach the floor. One position at a time.
+- **Session:** entries only 08:00–11:00 and 13:00–16:30 London time, Mon–Fri, never within
+  30 min before / 60 min after 17:00 New York.
+- **Hard flatten:** 20:30 UTC. Outside session open → flatten time, any position is closed
+  (this also covers weekends and a restart after the cutoff).
 
 ## Before going live
 
-- Keep `config/event_calendar.json` current: the 2027 NSE holidays, the Budget date, and RBI MPC dates beyond FY27.
-- Set `FREEZE_QTY` from the latest NSE circular. Kite's instrument dump has no freeze quantity.
-- Check the STT rate (`STT_SELL_PCT` in `engine.py`) after every Union Budget.
-- Check your account's SEBI retail-algo registration (`KITE_ALGO_ID`) and static-IP requirement.
+- Set `initial_balance` to the evaluation account's starting balance.
+- Confirm the firm's reset time and timezone, and change `day_reset_*` if it differs.
+- Check the broker's XAUUSD contract size, commission and filling mode (`ORDER_FILLING_IOC`
+  default in `Executor`) on the demo account.

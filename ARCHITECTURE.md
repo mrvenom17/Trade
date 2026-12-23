@@ -1,162 +1,72 @@
-# MSLE v3 — Architecture
+# MSLE v3 architecture (v1: single process)
 
-## 1. Core stack
+## Planes
 
-| Concern | Choice |
-|---|---|
-| Runtime | Python 3.12, a single process with one **uvloop** event loop |
-| Market data / orders | Zerodha Kite: `KiteTicker` WebSocket and `KiteConnect` REST |
-| Hot state | Pre-allocated **numpy ring buffers**: 65,536 ticks and 32,768 bars, written in place with no per-tick allocation |
-| Numerics | numpy, plus **numba** `@njit` kernels for the gate, sizing, Lee-Ready and the Kalman filter, all shared with the backtester |
-| Durable state | **DuckDB** write-ahead log. Every write runs via `asyncio.to_thread` behind one `asyncio.Lock`. |
-| Research | **polars** load/feature pipeline plus a numba execution kernel (`scripts/backtest.py`) |
+- **Research (macOS):** offline data, labeling, training, Monte Carlo, ONNX export (Phase 2).
+- **Live (Windows VPS):** one Python 3.12 asyncio process next to the MT5 terminal (Phase 3).
+  No public ports. The process must not train, backtest or do anything else heavy.
 
-There is no IPC layer. The previous C++/ZeroMQ/FlatBuffers stack was removed.
-
-## 2. Process layout
+## Live flow
 
 ```
-KiteTicker thread ──call_soon_threadsafe──▶ Engine.on_ticks        Lee-Ready → bar accumulators, mark-to-market
-                                           │
-event loop ── bar_clock (every BAR_SECONDS) ▶ _append_bar → _update_models → decide() → EMS.submit()
-          ├── EMS.poll_loop (1 s)          ▶ kite.orders() → fills → WAL + Engine.on_fill · timeouts
-          └── token_watch (30 s)           ▶ new access token → restart ticker
-blocking Kite REST and DuckDB calls run in asyncio.to_thread
+MT5 tick ──► engine loop ──► gatekeeper.on_tick(tick) + gatekeeper.supervise(now)
+                 │
+                 └─ bar close ─► strategy (pure) ─► OrderIntent ─► gatekeeper.submit(intent, now)
+                                                                    │  6 gates
+                                                                    ▼
+                                                              executor.send() ─► MT5 bracket order
 ```
 
-Startup order (`amain`):
-1. Open the WAL and read the active kills. If `LEASE_LOCK` is set, the engine refuses to start.
-2. Resolve the nearest non-expiring future from the instrument dump. `lot_size` and `tick_size` come from Kite.
-3. Cancel our working orders and book any fills the WAL missed.
-4. Reconcile the position.
-5. Rebuild today's P&L and high-water mark from the WAL.
-6. Backfill `WARMUP_DAYS` of bars over REST.
-7. Start the ticker.
+Strategies return `OrderIntent`s and cannot import the broker. Only the gatekeeper calls the
+executor. The broker surface is the `MetaTrader5` module's own function names
+(`account_info`, `symbol_info(_tick)`, `positions_get`, `orders_get`, `history_deals_get`,
+`order_check`, `order_send`). The live adapter is therefore the module itself, and `MockMT5`
+stands in for it in tests.
 
-## 3. Ingestion: the bar synthesizer
+Every gatekeeper method takes `now` instead of reading a clock.
 
-Each `MODE_FULL` tick carries LTP, cumulative volume and 5-deep depth.
-- **Trade detection:** traded quantity is the increase in `volume_traded` since the previous tick.
-- **Lee-Ready classification** (`lee_ready`):
-  1. Quote rule first, against the best bid/ask of the 5-deep snapshot: above the mid is a buy, below is a sell.
-  2. At the mid: tick rule. An uptick is a buy and a downtick a sell; a zero tick inherits the last non-flat direction.
-  3. If the snapshot is more than 1 s older than the trade, the quote rule is skipped and the tick rule is used.
-- **Bars:** OHLC, volume, **CVD** (the sum of signed volume over the bar), and the intraday VWAP, which resets each session. Bars close on a wall-clock timer.
-- **REST patches:** bars backfilled after a disconnect, and the warm-up bars, have no ticks. Their CVD is estimated by bulk-volume classification: `V · (2Φ(r/σ) − 1)`.
+## Gates (in order)
 
-## 4. Quantitative models (`engine.py`, causal, refit every 250 bars)
+1. **State:** not killed, state is `ARMED`, intent younger than `max_intent_age_s`, well-formed.
+2. **Session:** inside a London window and outside the rollover blackout.
+3. **Drawdown:** equity above `max(daily_floor, overall_floor)`.
+4. **Tilt:** consecutive losses below the cap.
+5. **Spread:** ≤ `max_spread_points` and ≤ `spread_median_mult` × rolling median (after warm-up).
+6. **Sizing:** flat with no pending orders, stop within the ATR bounds and the broker stops level,
+   Kelly edge > 0 when a probability is given. Volume = min(risk budget, drawdown headroom at
+   `sl_slippage_mult`), floored to the volume step, ≥ `volume_min`.
 
-**Volatility: HAR-Bar-RV on Garman-Klass**
-- Garman-Klass variance per bar: `σ²_GK = ½ ln(H/L)² − (2ln2 − 1) ln(C/O)²`.
-- The forecast is an OLS HAR regression over the last `HAR_FIT_BARS`: `σ̂²ₜ₊₁ = b₀ + b₁RV₁ + b₅RV₅ + b₂₂RV₂₂`, using 1-, 5- and 22-bar averages.
-- Positivity floor: `max(σ̂², 0.25·RV₂₂)`.
+## State machine (`supervise(now)`, every tick / ≥ 1 Hz)
 
-**OU displacement**
-- `dₜ = ln(Cₜ / VWAPₜ)`.
-- An AR(1) within each session gives `b`. The half-life is `−ln2 / ln b`, and the stationary standard deviation is `σ_OU = σ_ε / √(1 − b²)`.
-- The feature is `d / σ_OU`.
+```
+INIT ─start()─► reconcile positions ─► resting state
+resting state = KILLED      if kill_reason
+              | LOCKED_DD   if daily lock for this trading day
+              | IN_POSITION if any position on the symbol
+              | ARMED       if in session and not in rollover
+              | SLEEP       otherwise
+FLATTENING: kill, daily lock, or flat_required(now) with positions/orders open.
+            One flatten pass per supervise() call, repeated until flat.
+```
 
-**Alpha: Kalman filter**
-- Features: `xₜ = [CVD z-score (22 bars), d/σ_OU]`.
-- The filter is a time-varying-coefficient regression `y = x·β + v`, where `y` is the realised `HORIZON_BARS`-bar log return and `β` follows a random walk.
-- Measurement noise is `R = H·σ̂²`, and the random-walk variance is `Q = KALMAN_Q·R`.
-- Updates use the features from `H` bars earlier, and only within the same session.
-- Expected drift: **`α̂ₜ = xₜ·β`**, the expected H-bar log return.
+- **Trading day:** starts at `day_reset_time` in `day_reset_tz` (17:00 New York). At the first
+  `supervise()` of a day: baseline = max(balance, equity), consecutive losses = 0, and the daily
+  lock lapses. A baseline taken more than 120 s after the reset is journaled with `exact=false`.
+- **Closes:** tickets that disappear from `positions_get` are priced from `history_deals_get`
+  (profit + commission + swap + fee) and drive the loss streak.
+- **Persistence:** day, baseline, loss streak, daily lock, kill reason and known tickets are
+  saved to SQLite on change. A restart picks them up, and `start()` adopts any position it finds.
 
-**RegimeDetector** (`config/event_calendar.json`)
+## Executor
 
-| Condition | Effect |
-|---|---|
-| Budget, election, NSE holiday, or special-session day | Halts new entries all day |
-| RBI MPC decision day | Halts new entries until 11:00 IST |
-| India VIX > `VIX_HALVE` (18) | Halves the VaR limit |
+- Market deal with absolute `sl`/`tp` from the current quote, `magic`, comment = intent id.
+- `order_check` first. Requote / price-changed / no reply → check for a position carrying the
+  intent id before resending, so a lost reply never doubles the position. Other retcodes: give up.
+- `flatten_all`: delete pending orders, close every position on the symbol at market. One pass;
+  the gatekeeper retries.
 
-A halt still lets the engine reduce or flatten a position. It never adds to one or flips it.
+## Journal (SQLite, WAL, autocommit)
 
-## 5. Risk and execution
-
-**Dual friction gate** (`leg_cost`, `friction_gate`, in ₹, per order of Q units at price P)
-
-| Component | Rate |
-|---|---|
-| Brokerage | `min(₹20, 0.03%)` |
-| GST | 18% on brokerage + exchange charge + SEBI fee |
-| Exchange charge | 0.0019% |
-| SEBI fee | ₹10 per crore |
-| STT | **0.02% on the sell leg** (futures, after Oct 2024); charged on maker and taker sells alike |
-| Stamp duty | 0.002% on the buy leg |
-| Taker extra | ½ spread + 1 tick (₹0.05) of slippage per unit |
-| Adverse selection | `0.5 · spread · max(1, σ_bar / σ_22) · Q` |
-
-The decision compares the expected edge, `|α̂|·P·Q`, with round-trip costs:
-- If the edge exceeds the taker round trip, cross with a marketable limit order.
-- Otherwise, if it exceeds the maker round trip plus adverse selection, place a passive order at the near touch.
-- Otherwise, hold.
-
-At P = 25,000, one 65-unit lot costs about ₹481 round trip as a maker, of which STT is ₹325.
-
-**Inventory** (`target_lots`)
-- Mean-variance target: `q₀ = α̂ / (γ σ̂²_H)`. The weight is converted to lots against `CAPITAL` and clipped to `min(MAX_LOTS, VaR lots)`, where VaR lots are `VAR_LIMIT / (1.645 σ_H P · lot)`.
-- Intraday decay follows the Almgren-Chriss / Cartea-Jaimungal liquidation trajectory, truncated toward zero:
-  `q*(t) = ⌊q₀ · sinh(κ(T−t)) / sinh(κT)⌋`, on the 09:15 → 15:15 clock.
-- The position is exactly 0 at 15:15. `DECAY_KAPPA` = 0 (the default) gives the linear `(T−t)/T`; κ > 0 front-loads the unwind.
-- Increases go through the friction gate. Reductions are passive, or taker when forced (15:15, a kill switch, or a halt while carrying a position).
-
-**Drawdown kill switch**
-- Equity is marked on every tick: cash − estimated costs + position × LTP.
-- If `HWM − equity > MAX_DRAWDOWN`:
-  1. `kill_state` gets a `DRAWDOWN` row, followed by a DuckDB `CHECKPOINT`.
-  2. All working orders are cancelled.
-  3. The position is flattened with taker orders.
-- The kill survives restarts: the engine comes back in flatten-only mode. It can be cleared only with `--reset-kill` between 09:00 and 09:15 IST.
-
-## 6. Execution router (`ems.py`)
-
-| Mechanism | Behaviour |
-|---|---|
-| Order type | LIMIT only. "Taker" means touch ± 1 tick, so market-protection behaviour never applies. |
-| Slicing | Children are capped at `FREEZE_QTY − 1`, rounded to whole lots. A freeze-quantity `InputException` halves the slice and retries. |
-| Passive timeout | After `PASSIVE_TIMEOUT_S` (default 7 s), `Engine.reevaluate()` runs the gate again on the unfilled quantity. HOLD cancels the order; MAKER or TAKER modifies its price. |
-| Modification cap | When `mod_count` reaches 7, the order is cancelled and a fresh one placed, staying clear of Kite's 10-modification rejection. |
-| 429 / 5xx / transport errors | Exponential backoff, 0.5 s doubling up to 5 tries. A `place_order` that times out is matched by its unique `tag` and adopted, never placed twice. |
-| Margin rejection | Matched on message text, whether raised or seen as a `REJECTED` status. It halts entries, writes a `MARGIN` kill and fires the webhook. |
-| Token failure | Halts entries and fires the webhook. `token_watch` resumes when a new token file appears. |
-
-## 7. Resilience and recovery
-
-- **Crash restart**
-  1. Cancel our working orders (tag prefix `msle`) and book fills Kite has that the WAL lacks.
-  2. Poll `positions()` at 0, 2, 6 and 14 s (backoff of 2 s, 4 s and 8 s) to ride out API replication lag.
-  3. If the WAL and broker positions still disagree, write a `LEASE_LOCK` kill, fire `HALT_WEBHOOK_URL` and exit. The engine won't start again until a person reconciles and resets it.
-- **Mid-session disconnect**
-  - New entries are blocked while the ticker is down.
-  - On reconnect, the engine backfills missing bars over REST and reconciles again.
-  - A mismatch hard-locks the engine: no orders at all, rather than flattening a position it can't trust.
-- **Re-login:** Kite tokens expire daily. The engine watches `KITE_TOKEN_FILE` and restarts the ticker when it changes.
-
-## 8. WAL schema (`wal.py`)
-
-`parent_orders`, `child_orders` (with `mod_count`), `fills`, `kill_state` (`DRAWDOWN`, `MARGIN`, `LEASE_LOCK`), and `session` (daily HWM). The position equals the signed sum of fills for the symbol.
-
-## 9. Walk-forward backtester (`scripts/backtest.py`)
-
-1. **Data:** polars loads 1-minute futures bars, converts them to IST and keeps 09:15–15:29.
-2. **Features:** session VWAP, Garman-Klass variance and bulk-volume-classification CVD.
-3. **Windows:** 6 months of training, then 1 month of testing, rolled forward one month at a time. In each window:
-   - HAR and OU are fitted on the training months.
-   - The Kalman filter warms up through training and keeps learning through the test month.
-   - γ is chosen by training Sharpe from `--gammas`.
-4. **Execution model:** the strategy decides at bar t and acts in bar t+1.
-   - Taker orders fill at the next bar's open and pay the full taker cost.
-   - Maker orders fill only if the next bar trades through their price.
-   - Square-root impact `k·σ·P·√(Q/V)·Q` is added to every fill.
-   - The drawdown kill switch is re-armed each session.
-5. **Output:**
-   - Per-window table.
-   - Walk-forward out-of-sample Sharpe from daily P&L × √252.
-   - Max drawdown.
-   - Capacity: positions are scaled ×1…×256, and the report shows where Sharpe falls to half.
-
-The cost, gate, sizing, decay and model functions are imported from `engine.py`, so the live engine and the backtest share one implementation.
-
-Not modelled in the backtest: regime halts (no VIX or calendar history), queue position for maker orders, and contract rolls. The input must already be a continuous series.
+`events(ts, kind, data)` — kinds: `decision`, `fill` (with slippage), `exec_retry`, `exec_error`,
+`flatten`, `closed`, `lock`, `kill`, `kill_reset`, `day_reset`, `reconcile`, `state`.
+`state(k, v)` — the gatekeeper's persisted fields.
