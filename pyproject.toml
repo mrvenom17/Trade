@@ -1,7 +1,7 @@
 [project]
 name = "msle"
 version = "3.0.0a2"
-requires-python = ">=3.12"
+requires-python = ">=3.11"
 dependencies = [
     "numpy>=1.26",
     "numba>=0.60",

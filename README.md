@@ -42,6 +42,7 @@ research/
   walk_forward.py            purged + embargoed WFO LightGBM meta-labeler, threshold selection
   monte_carlo.py             10,000-path block bootstrap: MDD95/99, risk of ruin, Sharpe CI, gate
   export_onnx.py             challenger.onnx + metadata, parity check, --promote to champion
+  colab_train.ipynb          weekly training on Google Colab with data on Google Drive
 models/                      champion.onnx + metadata.json (committed when promoted)
 tests/                       pytest: gates, calendar/DST, restarts, executor chaos, features, barriers, pipeline
 ```
@@ -63,9 +64,31 @@ python research/monte_carlo.py           # MC gate on the meta-filtered OOS trad
 python research/export_onnx.py --promote # challenger → champion only if every gate passes
 ```
 
+## Weekly training on Google Colab
+
+Heavier retraining runs on Colab until the hardware is upgraded. `research/colab_train.ipynb` is
+self-contained:
+
+1. **One-time:** upload `research/data/xauusd_m1_*.parquet` to `MyDrive/MSLE/data/`. If the repo
+   is private, add a Colab secret `GITHUB_TOKEN` (read access to this repo).
+2. **Each weekend:** open the notebook in Colab and run all cells. It mounts Drive, clones or pulls
+   `xauusd-v1`, installs `.[research]`, optionally appends new Dukascopy days to the Drive data
+   (`UPDATE_DATA`), then runs `walk_forward.py` → `monte_carlo.py` → `export_onnx.py` on the Drive
+   files.
+3. **Review** the printed summary: out-of-sample metrics for every signal vs model-filtered, the
+   Monte Carlo gate, and per-fold AUC. The notebook writes
+   `MyDrive/MSLE/runs/<UTC time>/{challenger.onnx, metadata.json, wfo_summary.json, wfo_trades.parquet, monte_carlo.json}`.
+4. **Promote locally:** if the gate passed and the challenger beats the champion, copy the run's
+   `challenger.onnx` → `models/champion.onnx` and `metadata.json` → `models/metadata.json`, then
+   commit. You can also set `PROMOTE = True` in the notebook to apply the same gate against the
+   committed champion. The notebook never pushes to GitHub.
+
+The notebook clones from GitHub, so push `xauusd-v1` before the first run.
+
 Dukascopy spreads (median ~0.5 on XAUUSD) are wider than a raw-spread prop account's, so
-research costs are conservative, and the account sim leaves out the absolute spread gate
-(35 points would reject every Dukascopy bar).
+research costs are conservative on purpose: a model that survives 0.5 has margin on the
+live account. The account sim leaves out the absolute spread gate (35 points would reject every
+Dukascopy bar). `MAX_SPREAD_POINTS` gets tuned after the Phase 3 demo measures the real broker spread.
 
 ## Risk rules (defaults, all in `config/`)
 

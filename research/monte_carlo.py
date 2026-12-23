@@ -1,6 +1,6 @@
 """Block-bootstrap Monte Carlo of out-of-sample per-trade equity returns.
 
-    python research/monte_carlo.py            # uses research/out/wfo_trades.parquet via walk_forward.run
+    python research/monte_carlo.py [--data ...]   # reruns the walk-forward, gates its meta OOS trades
 
 Circular moving blocks (length ≈ √n unless block_len is set) keep losing streaks and volatility
 clusters intact. Every path has as many trades as the out-of-sample record. Reports MDD95/99,
@@ -79,15 +79,21 @@ def trades_per_year(t0) -> float:
 
 
 def main():
+    import argparse
     import json
+    from pathlib import Path
 
-    from walk_forward import run
+    from walk_forward import OUT, run
 
-    _, _, _, res, cfg = run()
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--data", nargs="*", type=Path)
+    _, _, _, res, cfg = run(ap.parse_args().data)
     p = cfg["promotion"]
     meta = res["meta"]
     mc = simulate(meta["_ret"], trades_per_year(meta["_t0"]), p["mc_iterations"], p["block_len"], p["ruin_pct"], p["mc_seed"])
     ok, why = gate(mc, p)
+    OUT.mkdir(parents=True, exist_ok=True)
+    (OUT / "monte_carlo.json").write_text(json.dumps({**mc, "gate": {"pass": ok, "reasons": why}}, indent=2))
     print(json.dumps(mc, indent=2))
     print("PASS" if ok else "FAIL: " + "; ".join(why))
 

@@ -147,8 +147,10 @@ def main():
     ap.add_argument("--ticks", action="store_true", help="hourly tick files instead of M1 candles")
     ap.add_argument("--workers", type=int, default=1)
     ap.add_argument("--gap", type=float, default=MIN_GAP_S, help="seconds between requests")
+    ap.add_argument("--data-dir", type=Path, default=DATA, help="output + raw cache folder (e.g. on Google Drive)")
     args = ap.parse_args()
     globals()["MIN_GAP_S"] = args.gap
+    globals()["DATA"] = args.data_dir
     DATA.mkdir(parents=True, exist_ok=True)
     todo = list(days(args.start, args.end))
     fn = day_ticks if args.ticks else day_m1

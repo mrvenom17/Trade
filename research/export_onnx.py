@@ -50,7 +50,7 @@ def to_onnx(model, n_features: int) -> bytes:
 
 def onnx_proba(blob: bytes, X: np.ndarray) -> np.ndarray:
     s = ort.InferenceSession(blob, providers=["CPUExecutionProvider"])
-    return s.run(None, {"input": X.astype(np.float32)})[1][:, 1]
+    return s.run(["probabilities"], {"input": X.astype(np.float32)})[0][:, 1]     # live reads the same output
 
 
 def beats(ch: dict, champ: dict) -> tuple[bool, list[str]]:

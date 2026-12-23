@@ -15,7 +15,8 @@ Risk Gatekeeper** and an offline **Meta-Labeling ML Pipeline**.
 
 ## Core Architectural Philosophy
 
-1. **Strict Plane Separation:** research, backtesting, Monte Carlo and retraining never run on the live server.
+1. **Strict Plane Separation:** research, backtesting, Monte Carlo and retraining never run on the live server
+   (they run on the Mac, or on Google Colab for heavier weekly training).
 2. **Zero Direct Broker Access for Strategies:** strategies and models never import `MetaTrader5`;
    every signal is an `OrderIntent` audited by the Risk Gatekeeper.
 3. **Broker-Native Zero-Cost Data:** Dukascopy tick/M1 history for research; live Bid/Ask from the MT5 terminal.
@@ -35,7 +36,7 @@ Risk Gatekeeper** and an offline **Meta-Labeling ML Pipeline**.
   with crash reconciliation via `positions_get`.
 - **TCA & alerts (VPS):** slippage (`fill_price − signal_price`) logging; Telegram fills, PnL,
   heartbeats, `/status` and `/kill`.
-- **Research lab (macOS):** `dukascopy_ingest.py`, `triple_barrier.py`, `walk_forward.py`
+- **Research lab (macOS, with weekly training on Google Colab + Drive):** `dukascopy_ingest.py`, `triple_barrier.py`, `walk_forward.py`
   (purged + embargoed, LightGBM `max_depth` 3–5, strong L1/L2, `min_child_samples ≥ 50`),
   `monte_carlo.py` (10,000-path block bootstrap: MDD95/99, risk of ruin, Sharpe CI),
   `export_onnx.py` (`champion.onnx` + `metadata.json` with ordered `feature_names`,
@@ -63,9 +64,15 @@ Risk Gatekeeper** and an offline **Meta-Labeling ML Pipeline**.
 - **Base sizing:** `L = Equity · r / (SL_points · TickValue)`.
 - **Kelly:** `f* = P − (1 − P)/b`, b = TP/SL; apply 0.25 · f*, hard-capped at `RISK_PER_TRADE_PCT` (0.5–0.75%).
 
-## Promotion gate (weekend, macOS)
+## Promotion gate (weekend: Google Colab for training, macOS for review)
 
-1. Sync the week's ticks and fills from the VPS.
+Until the research hardware is upgraded, weekly training runs in Google Colab
+(`research/colab_train.ipynb`). The Parquet data lake lives in Google Drive (`MyDrive/MSLE/data`),
+so history is never re-downloaded. The notebook pulls `xauusd-v1`, trains, stress-tests and
+writes `challenger.onnx` + `metadata.json` to `MyDrive/MSLE/runs/<time>/`. Review and the Git
+commit of a promoted champion stay on the Mac. The live VPS only ever pulls a committed champion.
+
+1. Sync the week's ticks and fills from the VPS (to Drive, for the Colab run).
 2. Drift & TCA audit: live win rate and slippage vs the `metadata.json` baseline; update cost c.
 3. Purged walk-forward on a rolling 6-month window with a 24 h embargo → `challenger.onnx`.
 4. Monte Carlo (10,000 paths) must pass the MDD95 and risk-of-ruin limits; `--sim` replay of
