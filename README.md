@@ -33,7 +33,7 @@ python/msle/
   journal.py                 SQLite event log + persisted gatekeeper state
   sessions.py                session windows, rollover, trading-day reset, flatten rule (live + research)
   features.py                stationary features shared by research and live (no lookahead)
-  strategies/displacement.py Stage A: 5M body > 1.5·ATR14 in session
+  strategies/displacement.py Stage A triggers: displacement, displacement_pullback, vwap_fade
   strategies/                pure triggers; may not import the broker (enforced by a test)
 research/
   dukascopy_ingest.py        Dukascopy M1 bid/ask (or ticks) → research/data/*.parquet, cached, rate-limited
@@ -64,6 +64,14 @@ python research/monte_carlo.py           # MC gate on the meta-filtered OOS trad
 python research/export_onnx.py --promote # challenger → champion only if every gate passes
 ```
 
+Stage A is set in `config/research.json`: `trigger` (`displacement` = body > 1.5·ATR14 at market;
+`displacement_pullback` = same signal, limit at the body's 50% within 6 M1 bars, unfilled signals
+dropped; `vwap_fade` = fade a displacement bar whose close is > 1.5 ATR from session VWAP) and
+`timeframe` (`"5m"` or `"15m"`). All three scripts also take `--trigger`, `--timeframe` and
+`--spread-override 0.25`. The last replaces Dukascopy's spread with a constant to separate signal
+edge from spread drag; never promote a model trained with it. Note `max_hold_min` (60) is only 4
+bars on 15M.
+
 ## Weekly training on Google Colab
 
 Heavier retraining runs on Colab until the hardware is upgraded. `research/colab_train.ipynb` is
@@ -73,11 +81,13 @@ self-contained:
    is private, add a Colab secret `GITHUB_TOKEN` (read access to this repo).
 2. **Each weekend:** open the notebook in Colab and run all cells. It mounts Drive, clones or pulls
    `xauusd-v1`, installs `.[research]`, optionally appends new Dukascopy days to the Drive data
-   (`UPDATE_DATA`), then runs `walk_forward.py` → `monte_carlo.py` → `export_onnx.py` on the Drive
-   files.
+   (`UPDATE_DATA`). With `COMPARE = True` it first runs a walk-forward + Monte Carlo for every
+   trigger × timeframe × spread in the `COMPARE_*` lists and prints one table (saved as
+   `compare.csv`). Then it runs `walk_forward.py` → `monte_carlo.py` → `export_onnx.py` on the Drive
+   files for `TRIGGER` / `TIMEFRAME` / `SPREAD_OVERRIDE` (None = config).
 3. **Review** the printed summary: out-of-sample metrics for every signal vs model-filtered, the
    Monte Carlo gate, and per-fold AUC. The notebook writes
-   `MyDrive/MSLE/runs/<UTC time>/{challenger.onnx, metadata.json, wfo_summary.json, wfo_trades.parquet, monte_carlo.json}`.
+   `MyDrive/MSLE/runs/<UTC time>/{challenger.onnx, metadata.json, wfo_summary.json, wfo_trades.parquet, monte_carlo.json, compare.csv}`.
 4. **Promote locally:** if the gate passed and the challenger beats the champion, copy the run's
    `challenger.onnx` → `models/champion.onnx` and `metadata.json` → `models/metadata.json`, then
    commit. You can also set `PROMOTE = True` in the notebook to apply the same gate against the

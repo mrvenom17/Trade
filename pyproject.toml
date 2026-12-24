@@ -10,7 +10,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-research = ["polars>=1.0", "lightgbm>=4.3", "onnxmltools>=1.12", "onnx>=1.16"]   # macOS: brew install libomp
+research = ["polars>=1.0", "pandas>=2.0", "lightgbm>=4.3", "onnxmltools>=1.12", "onnx>=1.16"]   # macOS: brew install libomp
 dev = ["pytest>=8"]
 
 [tool.setuptools.packages.find]
@@ -19,3 +19,8 @@ where = ["python"]
 [tool.pytest.ini_options]
 pythonpath = ["python", "research", "tests"]
 testpaths = ["tests"]
+filterwarnings = [
+    "error:X does not have valid feature names:UserWarning",
+    "error:X has feature names:UserWarning",
+    "ignore:Since version 1.10, it is not needed to import enable_iterative_imputer:UserWarning",
+]

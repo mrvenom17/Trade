@@ -110,3 +110,15 @@ def test_vectors_order_and_dtype():
 def test_displacement_trigger():
     o, c = np.array([100.0, 100.0, 100.0]), np.array([103.1, 96.9, 101.0])
     assert list(sides(o, c, np.array([2.0, 2.0, np.nan]), 1.5)) == [1, -1, 0]
+
+
+def test_stage_a_triggers():
+    from msle.strategies.displacement import fade_sides, pullback_price, sides
+    o = np.array([100.0, 100.0, 100.0, 100.0])
+    c = np.array([104.0, 96.0, 104.0, 101.0])
+    a = np.full(4, 2.0)
+    assert sides(o, c, a).tolist() == [1, -1, 1, 0]
+    z = np.array([2.0, -2.0, 1.0, 3.0])                # stretched up, stretched down, not stretched, no displacement
+    assert fade_sides(o, c, a, z).tolist() == [-1, 1, 0, 0]
+    assert fade_sides(o, c, a, -z).tolist() == [0, 0, 0, 0]   # stretched against the body: no fade
+    assert pullback_price(o, c).tolist() == [102.0, 98.0, 102.0, 100.5]

@@ -74,16 +74,16 @@ FLATTENING: kill, daily lock, or flat_required(now) with positions/orders open.
 ## Research pipeline (macOS)
 
 ```
-Dukascopy M1 bid/ask ─► 5M mid bars ─► features (msle/features.py) ─► displacement signals in session
+Dukascopy M1 bid/ask ─► 5M/15M mid bars ─► features (msle/features.py) ─► Stage A signals in session
         │                                                                      │
-        └──────────── triple barrier on M1 bid/ask (entry at next open, SL first on ties) ◄─┘
+        └──── triple barrier on M1 bid/ask (next open or pullback limit, SL first on ties) ◄─┘
                                          │
              purged/embargoed WFO (6mo train → 1mo test) ─► OOS trades ─► account sim (gatekeeper rules)
                                          │                                       │
                   final fit on latest 6mo ─► challenger.onnx + json ◄── Monte Carlo gate ─► --promote
 ```
 
-- **Parity:** research and live call the same `bar_features` and `displacement.sides`. Values at bar t
+- **Parity:** research and live call the same `bar_features` and `strategies/displacement.py` triggers. Values at bar t
   use only bars ≤ t, and the last `WARMUP_BARS` (600) bars reproduce full-history values (both tested).
 - **Features (`FEATURES` order):** side, body/ATR, bar efficiency, GK vol (20), GK vol ratio (20/100),
   spread/ATR, session-VWAP z (resets 17:00 NY; volume-0 falls back to equal weight), sin/cos of the

@@ -9,7 +9,7 @@ from backtest import load_config
 from export_onnx import PARITY_TOL, onnx_proba, to_onnx
 from monte_carlo import simulate, trades_per_year
 from msle.features import FEATURES
-from walk_forward import fit_with_threshold, fold_masks, run
+from walk_forward import fit_with_threshold, fold_masks, proba, run
 
 
 @pytest.fixture(scope="module")
@@ -75,5 +75,31 @@ def test_onnx_matches_lightgbm(result):
     model, th, info = fit_with_threshold(ev["X"], ev["y"], ev["r_net"], ev["t0"], ev["t1"], cfg)
     assert model is not None and cfg["p_grid"][0] <= th <= cfg["p_grid"][1] or info.get("threshold_fallback")
     blob = to_onnx(model, len(FEATURES))
-    diff = np.abs(onnx_proba(blob, ev["X"]) - model.predict_proba(ev["X"])[:, 1]).max()
+    diff = np.abs(onnx_proba(blob, ev["X"]) - proba(model, ev["X"])).max()
     assert diff <= PARITY_TOL
+
+
+@pytest.mark.parametrize("trigger", ["displacement", "displacement_pullback", "vwap_fade"])
+@pytest.mark.parametrize("tf", ["5m", "15m"])
+def test_every_trigger_and_timeframe_builds_events(m1_path, trigger, tf):
+    from backtest import load_m1
+    from msle.config import load_session
+    from walk_forward import build_events
+    cfg = {**load_config(), "trigger": trigger, "timeframe": tf}
+    ev = build_events(load_m1([m1_path]), cfg, load_session())
+    assert len(ev["t0"]) > 0 and np.isfinite(ev["X"]).all() and np.isfinite(ev["entry"]).all()
+    assert (ev["t1"] > ev["t0"]).all()
+    if trigger == "vwap_fade":                          # fades trade against a stretched close
+        assert (np.sign(ev["X"][:, FEATURES.index("vwap_z")]) == -ev["side"]).all()
+
+
+def test_spread_override_sets_cost_and_feature(m1_path):
+    from backtest import load_m1
+    from msle.config import load_session
+    from walk_forward import apply_spread_override, build_events
+    m1 = load_m1([m1_path])
+    tight = apply_spread_override(m1, 0.05)
+    assert np.allclose((tight["ask_c"] - tight["bid_c"]).to_numpy(), 0.05)
+    cfg = {**load_config(), "spread_override": 0.05}
+    wide, narrow = build_events(m1, load_config(), load_session()), build_events(m1, cfg, load_session())
+    assert narrow["r_net"].mean() > wide["r_net"].mean()   # same signals, cheaper fills (floor 0.10 not applied)

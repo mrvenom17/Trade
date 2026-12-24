@@ -1,6 +1,11 @@
-"""Purged, embargoed walk-forward of the LightGBM meta-labeler over displacement signals.
+"""Purged, embargoed walk-forward of the LightGBM meta-labeler over Stage A signals.
 
     python research/walk_forward.py [--data research/data/xauusd_m1_2025.parquet ...]
+        [--trigger displacement|displacement_pullback|vwap_fade] [--timeframe 5m|15m] [--spread-override 0.25]
+
+Trigger, timeframe and spread default to config/research.json. --spread-override replaces the
+Dukascopy spread with a constant (ask = bid + value on every M1 bar, features included) to separate
+signal edge from spread drag.
 
 Per fold: train on `train` (6 months), test on the next `test` (1 month), roll by `test`.
 Training events are purged when their label window [t0, t1] reaches into the
@@ -14,41 +19,71 @@ import json
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 import polars as pl
 from lightgbm import LGBMClassifier
 
 from backtest import ROOT, auc, load_config, load_m1, m1_arrays, simulate_account, summarize, to_bars, windows
 from msle.config import load_risk, load_session
 from msle.features import FEATURES, bar_features, trading_day_ids, vectors
-from msle.strategies.displacement import sides, tradable
+from msle.strategies.displacement import TRIGGERS, fade_sides, pullback_price, sides, tradable
 from triple_barrier import NO_DATA, label
 
 OUT = ROOT / "research" / "out"
 
 
+def tf_minutes(cfg: dict) -> int:
+    tf = cfg["timeframe"]
+    if tf not in ("5m", "15m"):
+        raise ValueError(f"timeframe must be '5m' or '15m', not {tf!r}")
+    return int(tf[:-1])
+
+
+def apply_spread_override(m1: pl.DataFrame, spread: float | None) -> pl.DataFrame:
+    if spread is None:
+        return m1
+    return m1.with_columns(spread=pl.lit(float(spread)), **{f"ask_{x}": pl.col(f"bid_{x}") + spread for x in "ohlc"})
+
+
 def build_events(m1: pl.DataFrame, cfg: dict, session) -> dict:
-    """One row per tradable displacement signal: features at the signal bar plus its label."""
-    tf = cfg["timeframe_min"]
+    """One row per tradable Stage A signal: features at the signal bar plus its label."""
+    tf, trig, k = tf_minutes(cfg), cfg["trigger"], cfg["displacement_k"]
+    if trig not in TRIGGERS:
+        raise ValueError(f"trigger must be one of {TRIGGERS}, not {trig!r}")
+    m1 = apply_spread_override(m1, cfg.get("spread_override"))
     bars = to_bars(m1, tf)
-    f = bar_features(bars, tf, cfg["atr_period"], cfg["displacement_k"])
+    f = bar_features(bars, tf, cfg["atr_period"], k)
     close_ts = bars["ts"] + tf * 60
-    side = sides(bars["o"], bars["c"], f["atr"], cfg["displacement_k"])
+    side = (fade_sides(bars["o"], bars["c"], f["atr"], f["vwap_z"], k, cfg["vwap_z_min"]) if trig == "vwap_fade"
+            else sides(bars["o"], bars["c"], f["atr"], k))
     cand = np.flatnonzero(side)
     X = vectors(f, cand, side[cand])
     ok = np.isfinite(X).all(axis=1)
     cand, X = cand[ok], X[ok]
     keep = tradable(close_ts[cand], session)
     cand, X = cand[keep], X[keep]
-    lab = label(close_ts[cand], side[cand], f["atr"][cand], m1_arrays(m1, cfg["spread_floor"]), cfg, session)
-    good = lab["reason"] != NO_DATA
-    ev = {"t0": close_ts[cand][good], "side": side[cand][good].astype(np.int8), "X": X[good],
-          **{k: v[good] for k, v in lab.items()}}
+    limit = pullback_price(bars["o"][cand], bars["c"][cand], cfg["pullback_frac"]) \
+        if trig == "displacement_pullback" else None
+    floor = cfg["spread_floor"] if cfg.get("spread_override") is None else 0.0
+    lab = label(close_ts[cand], side[cand], f["atr"][cand], m1_arrays(m1, floor), cfg, session, limit)
+    good = lab["reason"] != NO_DATA                       # also drops unfilled pullback limits
+    ev = {"t0": lab.pop("t_in")[good], "side": side[cand][good].astype(np.int8), "X": X[good],
+          **{key: v[good] for key, v in lab.items()}}
     ev["day"] = trading_day_ids(ev["t0"])
     return ev
 
 
 def _model(cfg):
     return LGBMClassifier(**cfg["lgbm"])
+
+
+def frame(X) -> pd.DataFrame:
+    """Model input with feature names, for fit and predict alike (sklearn warns on a mismatch)."""
+    return pd.DataFrame(np.asarray(X, dtype=np.float32), columns=list(FEATURES))
+
+
+def proba(model, X) -> np.ndarray:
+    return model.predict_proba(frame(X))[:, 1]
 
 
 def fit_with_threshold(X, y, r, t0, t1, cfg) -> tuple[LGBMClassifier | None, float, dict]:
@@ -61,7 +96,7 @@ def fit_with_threshold(X, y, r, t0, t1, cfg) -> tuple[LGBMClassifier | None, flo
     info = {"n_train": int(len(y)), "n_fit": int(fit.sum()), "n_val": int(val.sum())}
     if len(np.unique(y[fit])) < 2 or len(np.unique(y)) < 2:
         return None, 0.5, {**info, "skipped": "one class only"}
-    p = _model(cfg).fit(X[fit], y[fit]).predict_proba(X[val])[:, 1]
+    p = proba(_model(cfg).fit(frame(X[fit]), y[fit]), X[val])
     lo, hi, step = cfg["p_grid"]
     best, th = -np.inf, None
     for c in np.arange(lo, hi + 1e-9, step):
@@ -71,7 +106,7 @@ def fit_with_threshold(X, y, r, t0, t1, cfg) -> tuple[LGBMClassifier | None, flo
     info.update(val_auc=auc(y[val], p), val_ev_r=None if th is None else float(best))
     if th is None:
         th, info["threshold_fallback"] = 0.5, True
-    return _model(cfg).fit(X, y), th, info
+    return _model(cfg).fit(frame(X), y), th, info
 
 
 def fold_masks(t0, t1, tr0: int, te0: int, te1: int, embargo_s: int):
@@ -92,7 +127,7 @@ def walk_forward(ev: dict, cfg: dict) -> tuple[pl.DataFrame, list[dict]]:
         if model is None or not test.any():
             folds.append(info)
             continue
-        p = model.predict_proba(ev["X"][test])[:, 1]
+        p = proba(model, ev["X"][test])
         idx = np.flatnonzero(test)
         info.update(test_auc=auc(ev["y"][idx], p), taken=int((p >= th).sum()))
         folds.append(info)
@@ -128,18 +163,37 @@ def _public(d):
     return {k: v for k, v in d.items() if not k.startswith("_")}
 
 
-def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+def cli(doc: str, extra=None):
+    """Shared CLI of walk_forward / monte_carlo / export_onnx: returns (args, config with overrides)."""
+    ap = argparse.ArgumentParser(description=doc, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--data", nargs="*", type=Path)
+    ap.add_argument("--trigger", choices=TRIGGERS)
+    ap.add_argument("--timeframe", choices=("5m", "15m"))
+    ap.add_argument("--spread-override", type=float, help="constant spread in price units, e.g. 0.25")
+    if extra:
+        extra(ap)
     args = ap.parse_args()
-    ev, oos, folds, res, cfg = run(args.data)
+    cfg = load_config()
+    for key in ("trigger", "timeframe", "spread_override"):
+        if getattr(args, key) is not None:
+            cfg[key] = getattr(args, key)
+    return args, cfg
+
+
+def setup(cfg: dict) -> dict:
+    return {"trigger": cfg["trigger"], "timeframe": cfg["timeframe"], "spread_override": cfg.get("spread_override")}
+
+
+def main():
+    args, cfg = cli(__doc__)
+    ev, oos, folds, res, cfg = run(args.data, cfg)
     OUT.mkdir(parents=True, exist_ok=True)
     oos.with_columns(t0=pl.Series(ev["t0"][oos["i"].to_numpy()]), r_net=pl.Series(ev["r_net"][oos["i"].to_numpy()]),
                      y=pl.Series(ev["y"][oos["i"].to_numpy()])).write_parquet(OUT / "wfo_trades.parquet")
-    summary = {"events": int(len(ev["t0"])), "base_rate": float(ev["y"].mean()) if len(ev["y"]) else None,
+    summary = {**setup(cfg), "events": int(len(ev["t0"])), "base_rate": float(ev["y"].mean()) if len(ev["y"]) else None,
                "features": list(FEATURES), "folds": folds, **{k: _public(v) for k, v in res.items()}}
     (OUT / "wfo_summary.json").write_text(json.dumps(summary, indent=2, default=float))
-    print(f"{summary['events']} signals, TP-first base rate {summary['base_rate']:.3f}, {len(folds)} folds")
+    print(f"{setup(cfg)}: {summary['events']} signals, TP-first base rate {summary['base_rate']:.3f}, {len(folds)} folds")
     for f in folds:
         print(f"  fold {f['fold']:2d}: train {f['n_train']:4d} test {f['n_test']:3d} p>={f['threshold']:.2f} "
               f"taken {f.get('taken', 0):3d} test AUC {f.get('test_auc', float('nan')):.3f}")

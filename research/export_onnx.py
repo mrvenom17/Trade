@@ -12,7 +12,6 @@
    ponytail: the champion's figures come from its own OOS period. The same-ticks replay of both
    models is the Phase 3 --sim gate.
 """
-import argparse
 import hashlib
 import json
 import shutil
@@ -29,7 +28,7 @@ from onnxmltools.convert.common.data_types import FloatTensorType
 from backtest import DATA, ROOT
 from monte_carlo import gate, simulate, trades_per_year
 from msle.features import FEATURES, WARMUP_BARS
-from walk_forward import _public, fit_with_threshold, run
+from walk_forward import _public, cli, fit_with_threshold, proba, run, tf_minutes
 
 MODELS = ROOT / "models"
 PARITY_TOL = 1e-5
@@ -62,13 +61,10 @@ def beats(ch: dict, champ: dict) -> tuple[bool, list[str]]:
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--data", nargs="*", type=Path)
-    ap.add_argument("--promote", action="store_true")
-    args = ap.parse_args()
+    args, cfg = cli(__doc__, lambda ap: ap.add_argument("--promote", action="store_true"))
     paths = sorted(args.data or DATA.glob("xauusd_m1_*.parquet"))
 
-    ev, oos, folds, res, cfg = run(paths)
+    ev, oos, folds, res, cfg = run(paths, cfg)
     promo, meta = cfg["promotion"], res["meta"]
     mc = simulate(meta["_ret"], trades_per_year(meta["_t0"]), promo["mc_iterations"], promo["block_len"],
                   promo["ruin_pct"], promo["mc_seed"])
@@ -83,7 +79,7 @@ def main():
 
     blob = to_onnx(model, len(FEATURES))
     Xc = ev["X"][oos["i"].to_numpy()] if oos.height else ev["X"][w]
-    diff = float(np.abs(onnx_proba(blob, Xc) - model.predict_proba(Xc)[:, 1]).max())
+    diff = float(np.abs(onnx_proba(blob, Xc) - proba(model, Xc)).max())
     if diff > PARITY_TOL:
         raise SystemExit(f"ONNX parity failed: max |Δp| = {diff:.2e} > {PARITY_TOL}")
 
@@ -91,10 +87,14 @@ def main():
     md = {
         "created": datetime.now(UTC).isoformat(timespec="seconds"), "git_commit": git,
         "feature_names": list(FEATURES), "p_threshold": th, "warmup_bars": WARMUP_BARS,
-        "timeframe_min": cfg["timeframe_min"], "atr_period": cfg["atr_period"],
-        "strategy": {"name": "displacement", "k": cfg["displacement_k"]},
+        "timeframe_min": tf_minutes(cfg), "atr_period": cfg["atr_period"],
+        "strategy": {"name": cfg["trigger"], "k": cfg["displacement_k"],
+                     **({"pullback_frac": cfg["pullback_frac"], "pullback_bars": cfg["pullback_bars"]}
+                        if cfg["trigger"] == "displacement_pullback" else {}),
+                     **({"vwap_z_min": cfg["vwap_z_min"]} if cfg["trigger"] == "vwap_fade" else {})},
         "barriers": {k: cfg[k] for k in ("sl_atr", "tp_atr", "max_hold_min")},
-        "costs": {k: cfg[k] for k in ("spread_floor", "commission_per_lot", "contract_size")},
+        "costs": {**{k: cfg[k] for k in ("spread_floor", "commission_per_lot", "contract_size")},
+                  "spread_override": cfg.get("spread_override")},
         "train_range": [datetime.fromtimestamp(start, UTC).isoformat(), datetime.fromtimestamp(last, UTC).isoformat()],
         "final_fit": info, "data_sha256": sha256(paths), "model_sha256": hashlib.sha256(blob).hexdigest(),
         "onnx_parity_max_abs": diff, "lgbm": cfg["lgbm"],

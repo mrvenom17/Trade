@@ -79,21 +79,18 @@ def trades_per_year(t0) -> float:
 
 
 def main():
-    import argparse
     import json
-    from pathlib import Path
 
-    from walk_forward import OUT, run
+    from walk_forward import OUT, cli, run, setup
 
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--data", nargs="*", type=Path)
-    _, _, _, res, cfg = run(ap.parse_args().data)
+    args, cfg = cli(__doc__)
+    _, _, _, res, cfg = run(args.data, cfg)
     p = cfg["promotion"]
     meta = res["meta"]
     mc = simulate(meta["_ret"], trades_per_year(meta["_t0"]), p["mc_iterations"], p["block_len"], p["ruin_pct"], p["mc_seed"])
     ok, why = gate(mc, p)
     OUT.mkdir(parents=True, exist_ok=True)
-    (OUT / "monte_carlo.json").write_text(json.dumps({**mc, "gate": {"pass": ok, "reasons": why}}, indent=2))
+    (OUT / "monte_carlo.json").write_text(json.dumps({**setup(cfg), **mc, "gate": {"pass": ok, "reasons": why}}, indent=2))
     print(json.dumps(mc, indent=2))
     print("PASS" if ok else "FAIL: " + "; ".join(why))
 

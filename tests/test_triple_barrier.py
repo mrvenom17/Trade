@@ -70,3 +70,39 @@ def test_deadline_capped_at_hard_flatten():
     t0 = int(datetime(2027, 1, 13, 20, 0, tzinfo=UTC).timestamp())   # flatten 20:30 UTC
     r = one([FLAT] * 40, t0=t0)
     assert r["reason"] == VERTICAL and r["t1"] == t0 + 1800
+
+
+# ---- limit entries (displacement_pullback) ------------------------------------------------
+LCFG = {**CFG, "pullback_bars": 6}
+
+
+def lim(rows, px, side=1):
+    r = label([T0], [side], [1.0], m1(rows), LCFG, load_session(), limit_px=[px])
+    return {k: v[0] for k, v in r.items()}
+
+
+def test_buy_limit_fills_at_limit_then_resolves():   # ask low 99.6 <= 99.7: fill 99.7, SL 98.2, TP 101.95
+    r = lim([FLAT, (99.5, 99.6, 99.4, 99.5), (99.5, 102.0, 99.5, 101.9)], 99.7)
+    assert (r["t_in"], r["entry"], r["reason"], r["exit"]) == (T0 + 60, pytest.approx(99.7), TP, pytest.approx(101.95))
+
+
+def test_limit_opening_through_fills_at_open():
+    r = lim([(99.0, 99.1, 98.9, 99.0)], 99.7)          # ask opens 99.2, below the limit
+    assert r["entry"] == pytest.approx(99.2)
+
+
+def test_fill_bar_checks_only_the_stop():
+    tp_in_fill_bar = lim([(99.5, 102.5, 99.4, 99.5), FLAT], 99.7)
+    assert tp_in_fill_bar["reason"] != TP              # the high may have come before the fill
+    sl_in_fill_bar = lim([(99.5, 99.6, 98.0, 99.5)], 99.7)
+    assert (sl_in_fill_bar["reason"], sl_in_fill_bar["exit"]) == (SL, pytest.approx(98.2))
+
+
+def test_unfilled_limit_is_dropped():
+    r = lim([FLAT] * 6 + [(99.0, 99.1, 98.9, 99.0)], 99.0)   # fills only on the 7th bar: too late
+    assert r["reason"] == -2 and r["t_in"] == -1
+
+
+def test_sell_limit_fills_on_the_bid():
+    r = lim([FLAT, (100.3, 100.5, 100.2, 100.3)], 100.4, side=-1)
+    assert (r["t_in"], r["entry"]) == (T0 + 60, pytest.approx(100.4))

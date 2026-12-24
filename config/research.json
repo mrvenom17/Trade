@@ -1,13 +1,18 @@
 {
-  "timeframe_min": 5,
+  "trigger": "displacement",
+  "timeframe": "5m",
   "atr_period": 14,
   "displacement_k": 1.5,
+  "pullback_frac": 0.5,
+  "pullback_bars": 6,
+  "vwap_z_min": 1.5,
 
   "sl_atr": 1.5,
   "tp_atr": 2.25,
   "max_hold_min": 60,
 
   "spread_floor": 0.10,
+  "spread_override": null,
   "commission_per_lot": 7.0,
   "contract_size": 100,
 
