@@ -72,6 +72,30 @@ dropped; `vwap_fade` = fade a displacement bar whose close is > 1.5 ATR from ses
 edge from spread drag; never promote a model trained with it. Note `max_hold_min` (60) is only 4
 bars on 15M.
 
+### History and the bid-only download
+
+`dukascopy_ingest.py --bid-only` fetches BID candles only (half the files). Those Parquet bars
+have null `ask_*` / `spread`, and every research run on them must pass `--spread-override`
+(e.g. 0.25). Without it, `build_events` stops with an error instead of reading the missing spread as zero.
+This includes default runs over `research/data/`, once bid-only years are in that folder, and the
+Colab notebook (set `SPREAD_OVERRIDE`). Each request logs `ok 42.1s …` or `retry n …`, so a
+stalled Dukascopy feed is visible at once.
+
+### Research status (2026-12-24)
+
+- Stage A on 2025 (0.25 spread, $7/lot, rules only): displacement, pullback, VWAP fade and
+  Asian sweep have no edge that holds in both halves of 2025. `session_orb` (5m/60, 30m range,
+  vwap_aligned, 2.0/3.0) is the lead: +0.04 to +0.05R per trade for the year, negative in Jan–Jun
+  (`stage_a_study.py`, `regime_study.py`).
+- Meta-labeling (`ml_stage1.py`, CPCV N=6 k=2 on 2025): logreg on base + context features with the
+  fixed breakeven cutoff p > (1 + c_R)/(1 + b) is the best config (+0.126R median path vs +0.062R
+  for every signal, AUC 0.54). Brier is worse than the base rate and DSR is not significant, so
+  Stage 2 models (xgboost, catboost, HMM, ensembles) are on hold.
+- **2026 is no longer clean for session_orb + ML.** `ml_stage1.py`'s walk-forward diagnostic read it.
+  2020–2024 is the clean out-of-sample test for (a) logreg base+ctx with the breakeven cutoff and
+  (b) the trend_eff hypothesis: trade session_orb only when the prior 5-day trend efficiency is in
+  [0.38, 0.82]. Both are fixed now and are not re-tuned on 2020–2024.
+
 ## Weekly training on Google Colab
 
 Heavier retraining runs on Colab until the hardware is upgraded. `research/colab_train.ipynb` is

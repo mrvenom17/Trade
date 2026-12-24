@@ -38,6 +38,21 @@ def test_merge_day_scales_drops_filler_and_computes_spread():
     assert row["ts"] == datetime(2025, 1, 6, tzinfo=UTC)
 
 
+def test_bid_only_bars_are_marked_and_refused_without_a_spread_override():
+    from dukascopy_ingest import is_bid_only, validate
+    from walk_forward import apply_spread_override
+    bid = candles([(0, 2640000, 2641000, 2639000, 2642000, 0.5), (60, 2641000, 2641000, 2641000, 2641000, 0.0),
+                   (120, 2641000, 2641500, 2640800, 2641600, 0.3)])
+    df = validate(merge_day(bid, None, date(2020, 1, 6), 1000.0))
+    assert df.height == 2 and is_bid_only(df)                 # filler dropped, real bars kept by validate
+    assert df["ask_c"].null_count() == 2 and df["spread"].null_count() == 2 and df["volume"].to_list() == pytest.approx([0.5, 0.3])
+    with pytest.raises(ValueError, match="spread-override"):
+        apply_spread_override(df, None)
+    over = apply_spread_override(df, 0.25)
+    assert (over["ask_c"] - over["bid_c"]).to_list() == pytest.approx([0.25, 0.25])
+    assert not is_bid_only(validate(merge_day(bid, bid, date(2020, 1, 6), 1000.0)))
+
+
 # ---- walk-forward plumbing -----------------------------------------------------------------
 def test_windows_roll_monthly():
     w = windows(ts(2025, 1, 1), ts(2025, 12, 31), "6mo", "1mo")

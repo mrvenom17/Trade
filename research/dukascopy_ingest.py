@@ -2,9 +2,14 @@
 
     python research/dukascopy_ingest.py --from 2025-01-01 --to 2026-11-30
     python research/dukascopy_ingest.py --ticks --from 2026-11-02 --to 2026-11-06
+    python research/dukascopy_ingest.py --bid-only --from 2020-01-01 --to 2024-12-31
 
 Output: research/data/xauusd_m1_<year>.parquet with
   ts (UTC, ms) · bid_o/h/l/c · ask_o/h/l/c · volume · spread (= ask_c - bid_c)
+--bid-only fetches half the files: ask_* and spread are null (never synthesized here), volume is
+bid volume only, and research refuses such bars unless a constant --spread-override is given
+(walk_forward.apply_spread_override), so a synthetic spread is never read as Dukascopy's.
+A year file is all bid-only or all bid/ask; merging the two kinds is refused.
 Raw .bi5 files are cached under research/data/raw/, so reruns only fetch what is missing and
 rebuilding a year from cache is fast. Dukascopy rate-limits hard (HTTP 429): keep --workers low.
 Minutes with no ticks (zero volume on both sides and a flat bar, e.g. the weekend filler)
@@ -32,6 +37,7 @@ CANDLE = np.dtype([("t", ">i4"), ("o", ">i4"), ("c", ">i4"), ("l", ">i4"), ("h",
 TICK = np.dtype([("ms", ">i4"), ("ask", ">i4"), ("bid", ">i4"), ("av", ">f4"), ("bv", ">f4")])
 UA = {"User-Agent": "Mozilla/5.0 (compatible; msle-research)"}
 MIN_GAP_S = 1.0                    # between any two requests, across all workers
+TIMEOUT_S = 180.0                  # per socket operation
 _gate = threading.Lock()
 _last = [0.0]
 
@@ -48,10 +54,13 @@ def fetch(url: str, path: Path, tries: int = 12) -> bytes:
     """Cached GET. 404 and empty bodies are cached as empty files (no data that hour/day)."""
     if path.exists():
         return path.read_bytes()
+    t_first = time.monotonic()
     for i in range(tries):
         _polite()
+        t = time.monotonic()
         try:
-            with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=30) as r:
+            # Dukascopy sometimes holds a response 30-60 s before sending it: a short timeout throws that away
+            with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=TIMEOUT_S) as r:
                 data = r.read()
             break
         except urllib.error.HTTPError as e:
@@ -60,11 +69,16 @@ def fetch(url: str, path: Path, tries: int = 12) -> bytes:
                 break
             if e.code not in (429, 500, 502, 503, 504):
                 raise
-        except (urllib.error.URLError, TimeoutError, ConnectionError):
-            pass
+            why = f"HTTP {e.code}"
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
+            why = type(e).__name__
+        print(f"  retry {i + 1} {path.parent.relative_to(DATA / 'raw')}/{path.name}: {why} after {time.monotonic() - t:.1f}s", flush=True)
         time.sleep(min(120.0, 5.0 * 2 ** i) + random.random())     # 429/503: Dukascopy throttling
     else:
         raise RuntimeError(f"giving up on {url}")
+    print(f"  ok {time.monotonic() - t:.1f}s {path.parent.relative_to(DATA / 'raw')}/{path.name}"
+          + (f" ({i} retries, {time.monotonic() - t_first:.0f}s total)" if i else "")
+          + (" [404: no data]" if not data else ""), flush=True)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".part")
     tmp.write_bytes(data)
@@ -80,35 +94,50 @@ def _url(sym, d, name):
     return URL.format(sym=sym, d=d, m=d.month - 1, name=name)
 
 
-def day_m1(sym: str, d: date) -> pl.DataFrame | None:
+def day_m1(sym: str, d: date, bid_only: bool = False) -> pl.DataFrame | None:
     raw = DATA / "raw" / sym / f"{d:%Y/%m/%d}"
     bid = decode(fetch(_url(sym, d, "BID_candles_min_1.bi5"), raw / "BID_m1.bi5"), CANDLE)
+    if bid_only:
+        return merge_day(bid, None, d, SCALE[sym])
     ask = decode(fetch(_url(sym, d, "ASK_candles_min_1.bi5"), raw / "ASK_m1.bi5"), CANDLE)
     return merge_day(bid, ask, d, SCALE[sym])
 
 
-def merge_day(bid: np.ndarray, ask: np.ndarray, d: date, scale: float) -> pl.DataFrame | None:
-    if len(bid) == 0 or len(ask) == 0:
+def merge_day(bid: np.ndarray, ask: np.ndarray | None, d: date, scale: float) -> pl.DataFrame | None:
+    """ask=None: bid-only bars, ask_* and spread null."""
+    if len(bid) == 0 or (ask is not None and len(ask) == 0):
         return None
-    if len(bid) != len(ask) or not np.array_equal(bid["t"], ask["t"]):
+    if ask is not None and (len(bid) != len(ask) or not np.array_equal(bid["t"], ask["t"])):
         raise ValueError(f"{d}: bid/ask candle times differ")
-    live = ~((bid["v"] == 0) & (ask["v"] == 0) & (bid["h"] == bid["l"]))
+    quiet = (bid["v"] == 0) & (bid["h"] == bid["l"])
+    live = ~(quiet & (ask["v"] == 0)) if ask is not None else ~quiet
     if not live.any():
         return None
     day0 = int(datetime(d.year, d.month, d.day, tzinfo=UTC).timestamp())
-    b, a = bid[live], ask[live]
+    b = bid[live]
     cols = {"ts": (day0 + b["t"].astype(np.int64)) * 1000}
-    for side, x in (("bid", b), ("ask", a)):
-        for f in "ohlc":
-            cols[f"{side}_{f}"] = x[f].astype(np.float64) / scale
-    cols["volume"] = (b["v"] + a["v"]).astype(np.float64)
-    df = pl.DataFrame(cols).with_columns(pl.from_epoch("ts", time_unit="ms").dt.replace_time_zone("UTC"))
+    for f in "ohlc":
+        cols[f"bid_{f}"] = b[f].astype(np.float64) / scale
+    if ask is None:
+        cols.update({f"ask_{f}": np.full(len(b), None) for f in "ohlc"})
+        cols["volume"] = b["v"].astype(np.float64)
+    else:
+        a = ask[live]
+        cols.update({f"ask_{f}": a[f].astype(np.float64) / scale for f in "ohlc"})
+        cols["volume"] = (b["v"] + a["v"]).astype(np.float64)
+    df = pl.DataFrame(cols, schema_overrides={f"ask_{f}": pl.Float64 for f in "ohlc"})
+    df = df.with_columns(pl.from_epoch("ts", time_unit="ms").dt.replace_time_zone("UTC"))
     return df.with_columns(spread=pl.col("ask_c") - pl.col("bid_c"))
 
 
+def is_bid_only(df: pl.DataFrame) -> bool:
+    return df.height > 0 and df["ask_c"].null_count() == df.height
+
+
 def validate(df: pl.DataFrame) -> pl.DataFrame:
-    ok = ((pl.col("bid_h") >= pl.col("bid_l")) & (pl.col("ask_h") >= pl.col("ask_l"))
-          & (pl.col("spread") > 0) & (pl.col("bid_l") > 0))
+    has_ask = pl.col("ask_c").is_not_null()
+    ok = ((pl.col("bid_h") >= pl.col("bid_l")) & (pl.col("bid_l") > 0)
+          & (~has_ask | ((pl.col("ask_h") >= pl.col("ask_l")) & (pl.col("spread") > 0))))
     bad = df.filter(~ok).height
     if bad:
         print(f"  dropped {bad} malformed bars", file=sys.stderr)
@@ -145,6 +174,8 @@ def main():
     ap.add_argument("--from", dest="start", type=date.fromisoformat, required=True)
     ap.add_argument("--to", dest="end", type=date.fromisoformat, required=True)
     ap.add_argument("--ticks", action="store_true", help="hourly tick files instead of M1 candles")
+    ap.add_argument("--bid-only", action="store_true",
+                    help="BID candles only (half the files); ask/spread null, needs --spread-override in research")
     ap.add_argument("--workers", type=int, default=1)
     ap.add_argument("--gap", type=float, default=MIN_GAP_S, help="seconds between requests")
     ap.add_argument("--data-dir", type=Path, default=DATA, help="output + raw cache folder (e.g. on Google Drive)")
@@ -153,7 +184,9 @@ def main():
     globals()["DATA"] = args.data_dir
     DATA.mkdir(parents=True, exist_ok=True)
     todo = list(days(args.start, args.end))
-    fn = day_ticks if args.ticks else day_m1
+    if args.ticks and args.bid_only:
+        sys.exit("--bid-only applies to M1 candles, not --ticks")
+    fn = day_ticks if args.ticks else (lambda sym, d: day_m1(sym, d, args.bid_only))
     with ThreadPoolExecutor(args.workers) as pool:
         results = {}
         for i, (d, df) in enumerate(zip(todo, pool.map(lambda d: fn(args.symbol, d), todo)), 1):
@@ -174,11 +207,15 @@ def main():
         for (year,), part in df.group_by(pl.col("ts").dt.year(), maintain_order=True):
             out = DATA / f"{sym}_m1_{year}.parquet"
             if out.exists():              # merge with what is already there for that year
-                part = validate(pl.concat([pl.read_parquet(out), part]))
+                old = pl.read_parquet(out)
+                if is_bid_only(old) != args.bid_only:
+                    sys.exit(f"{out} is {'bid-only' if is_bid_only(old) else 'bid/ask'}: refusing to merge "
+                             f"{'bid-only' if args.bid_only else 'bid/ask'} bars into it (move it aside first)")
+                part = validate(pl.concat([old, part]))
             part.write_parquet(out)
             print(f"wrote {out}: {part.height:,} bars")
-        med = df["spread"].median()
-        print(f"{df.height:,} bars, median spread {med:.3f}, weekdays without data: {len(missing)}"
+        med = "n/a (bid-only)" if args.bid_only else f"{df['spread'].median():.3f}"
+        print(f"{df.height:,} bars, median spread {med}, weekdays without data: {len(missing)}"
               + (f" (first: {missing[:5]})" if missing else ""))
 
 

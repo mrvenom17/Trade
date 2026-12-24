@@ -41,7 +41,11 @@ def tf_minutes(cfg: dict) -> int:
 
 
 def apply_spread_override(m1: pl.DataFrame, spread: float | None) -> pl.DataFrame:
+    """Constant spread: ask = bid + spread on every bar. Without one, bid-only bars (null ask, from
+    dukascopy_ingest.py --bid-only) are refused: their spread is unknown, not zero."""
     if spread is None:
+        if m1["ask_c"].null_count():
+            raise ValueError(f"{m1['ask_c'].null_count():,} bid-only M1 bars (no ask): pass --spread-override")
         return m1
     return m1.with_columns(spread=pl.lit(float(spread)), **{f"ask_{x}": pl.col(f"bid_{x}") + spread for x in "ohlc"})
 
