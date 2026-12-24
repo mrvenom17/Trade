@@ -6,6 +6,7 @@
   "pullback_frac": 0.5,
   "pullback_bars": 6,
   "vwap_z_min": 1.5,
+  "trend_filter": "none",
 
   "sl_atr": 1.5,
   "tp_atr": 2.25,

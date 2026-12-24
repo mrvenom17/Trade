@@ -88,7 +88,7 @@ def main():
         "created": datetime.now(UTC).isoformat(timespec="seconds"), "git_commit": git,
         "feature_names": list(FEATURES), "p_threshold": th, "warmup_bars": WARMUP_BARS,
         "timeframe_min": tf_minutes(cfg), "atr_period": cfg["atr_period"],
-        "strategy": {"name": cfg["trigger"], "k": cfg["displacement_k"],
+        "strategy": {"name": cfg["trigger"], "k": cfg["displacement_k"], "trend_filter": cfg.get("trend_filter", "none"),
                      **({"pullback_frac": cfg["pullback_frac"], "pullback_bars": cfg["pullback_bars"]}
                         if cfg["trigger"] == "displacement_pullback" else {}),
                      **({"vwap_z_min": cfg["vwap_z_min"]} if cfg["trigger"] == "vwap_fade" else {})},

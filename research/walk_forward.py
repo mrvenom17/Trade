@@ -56,6 +56,10 @@ def build_events(m1: pl.DataFrame, cfg: dict, session) -> dict:
     close_ts = bars["ts"] + tf * 60
     side = (fade_sides(bars["o"], bars["c"], f["atr"], f["vwap_z"], k, cfg["vwap_z_min"]) if trig == "vwap_fade"
             else sides(bars["o"], bars["c"], f["atr"], k))
+    if cfg.get("trend_filter", "none") == "vwap_aligned":     # long only above session VWAP, short only below
+        side = np.where(np.sign(f["vwap_z"]) == side, side, 0).astype(np.int8)
+    elif cfg.get("trend_filter", "none") != "none":
+        raise ValueError(f"trend_filter must be 'none' or 'vwap_aligned', not {cfg['trend_filter']!r}")
     cand = np.flatnonzero(side)
     X = vectors(f, cand, side[cand])
     ok = np.isfinite(X).all(axis=1)
@@ -150,10 +154,20 @@ def evaluate(ev: dict, oos: pl.DataFrame, cfg: dict, L) -> dict:
     return out
 
 
+def date_range(m1: pl.DataFrame, start: str | None = None, end: str | None = None) -> pl.DataFrame:
+    """Keep M1 bars from `start` 00:00 UTC through `end` 23:59 UTC (ISO dates, either may be None)."""
+    from datetime import date
+    if start:
+        m1 = m1.filter(pl.col("ts").dt.date() >= date.fromisoformat(start))
+    if end:
+        m1 = m1.filter(pl.col("ts").dt.date() <= date.fromisoformat(end))
+    return m1
+
+
 def run(paths=None, cfg=None):
     cfg = cfg or load_config()
     session, L = load_session(), load_risk()
-    m1 = load_m1(paths)
+    m1 = date_range(load_m1(paths), cfg.get("from"), cfg.get("to"))
     ev = build_events(m1, cfg, session)
     oos, folds = walk_forward(ev, cfg)
     return ev, oos, folds, evaluate(ev, oos, cfg, L), cfg
@@ -170,18 +184,24 @@ def cli(doc: str, extra=None):
     ap.add_argument("--trigger", choices=TRIGGERS)
     ap.add_argument("--timeframe", choices=("5m", "15m"))
     ap.add_argument("--spread-override", type=float, help="constant spread in price units, e.g. 0.25")
+    ap.add_argument("--trend-filter", choices=("none", "vwap_aligned"))
+    ap.add_argument("--from", dest="from_", metavar="YYYY-MM-DD", help="first M1 date used (UTC)")
+    ap.add_argument("--to", metavar="YYYY-MM-DD", help="last M1 date used (UTC), e.g. 2025-12-31 to hold out 2026")
     if extra:
         extra(ap)
     args = ap.parse_args()
     cfg = load_config()
-    for key in ("trigger", "timeframe", "spread_override"):
+    for key in ("trigger", "timeframe", "spread_override", "trend_filter", "to"):
         if getattr(args, key) is not None:
             cfg[key] = getattr(args, key)
+    if args.from_:
+        cfg["from"] = args.from_
     return args, cfg
 
 
 def setup(cfg: dict) -> dict:
-    return {"trigger": cfg["trigger"], "timeframe": cfg["timeframe"], "spread_override": cfg.get("spread_override")}
+    return {"trigger": cfg["trigger"], "timeframe": cfg["timeframe"], "spread_override": cfg.get("spread_override"),
+            "trend_filter": cfg.get("trend_filter", "none"), "from": cfg.get("from"), "to": cfg.get("to")}
 
 
 def main():
