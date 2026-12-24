@@ -7,6 +7,8 @@
   "pullback_bars": 6,
   "vwap_z_min": 1.5,
   "trend_filter": "none",
+  "asian_range_utc": ["00:00", "07:00"],
+  "orb_minutes": 30,
 
   "sl_atr": 1.5,
   "tp_atr": 2.25,

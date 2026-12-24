@@ -26,7 +26,8 @@ from lightgbm import LGBMClassifier
 from backtest import ROOT, auc, load_config, load_m1, m1_arrays, simulate_account, summarize, to_bars, windows
 from msle.config import load_risk, load_session
 from msle.features import FEATURES, bar_features, trading_day_ids, vectors
-from msle.strategies.displacement import TRIGGERS, fade_sides, pullback_price, sides, tradable
+from msle.strategies.displacement import (TRIGGERS, asian_sweep_sides, fade_sides, first_per_key, orb_sides,
+                                          pullback_price, sides, tradable)
 from triple_barrier import NO_DATA, label
 
 OUT = ROOT / "research" / "out"
@@ -54,18 +55,30 @@ def build_events(m1: pl.DataFrame, cfg: dict, session) -> dict:
     bars = to_bars(m1, tf)
     f = bar_features(bars, tf, cfg["atr_period"], k)
     close_ts = bars["ts"] + tf * 60
-    side = (fade_sides(bars["o"], bars["c"], f["atr"], f["vwap_z"], k, cfg["vwap_z_min"]) if trig == "vwap_fade"
-            else sides(bars["o"], bars["c"], f["atr"], k))
-    if cfg.get("trend_filter", "none") == "vwap_aligned":     # long only above session VWAP, short only below
-        side = np.where(np.sign(f["vwap_z"]) == side, side, 0).astype(np.int8)
-    elif cfg.get("trend_filter", "none") != "none":
-        raise ValueError(f"trend_filter must be 'none' or 'vwap_aligned', not {cfg['trend_filter']!r}")
+    key = None
+    if trig == "vwap_fade":
+        side = fade_sides(bars["o"], bars["c"], f["atr"], f["vwap_z"], k, cfg["vwap_z_min"])
+    elif trig == "asian_sweep":
+        a, b = (int(x[:2]) * 60 + int(x[3:]) for x in cfg["asian_range_utc"])
+        if a != 0:
+            raise ValueError("asian_range_utc must start at 00:00 (ranges are per UTC day)")
+        side, key = asian_sweep_sides(bars["ts"], bars["h"], bars["l"], bars["c"], tf, b)
+    elif trig == "session_orb":
+        side, key = orb_sides(bars["ts"], bars["h"], bars["l"], bars["c"], tf, session, cfg["orb_minutes"])
+    else:
+        side = sides(bars["o"], bars["c"], f["atr"], k)
     cand = np.flatnonzero(side)
+    cand = cand[tradable(close_ts[cand], session)]
+    if key is not None:                                   # one signal per range, decided before any filter
+        cand = first_per_key(cand, key)
+    flt = cfg.get("trend_filter", "none")
+    if flt == "vwap_aligned":                             # long only above session VWAP, short only below
+        cand = cand[np.sign(f["vwap_z"][cand]) == side[cand]]
+    elif flt != "none":
+        raise ValueError(f"trend_filter must be 'none' or 'vwap_aligned', not {flt!r}")
     X = vectors(f, cand, side[cand])
     ok = np.isfinite(X).all(axis=1)
     cand, X = cand[ok], X[ok]
-    keep = tradable(close_ts[cand], session)
-    cand, X = cand[keep], X[keep]
     limit = pullback_price(bars["o"][cand], bars["c"][cand], cfg["pullback_frac"]) \
         if trig == "displacement_pullback" else None
     floor = cfg["spread_floor"] if cfg.get("spread_override") is None else 0.0

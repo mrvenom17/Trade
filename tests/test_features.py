@@ -122,3 +122,36 @@ def test_stage_a_triggers():
     assert fade_sides(o, c, a, z).tolist() == [-1, 1, 0, 0]
     assert fade_sides(o, c, a, -z).tolist() == [0, 0, 0, 0]   # stretched against the body: no fade
     assert pullback_price(o, c).tolist() == [102.0, 98.0, 102.0, 100.5]
+
+
+def test_asian_sweep_needs_a_break_and_a_close_back_inside():
+    from msle.strategies.displacement import asian_sweep_sides
+    d0 = int(datetime(2027, 1, 13, tzinfo=UTC).timestamp())           # a Wednesday, UTC midnight
+    ts = d0 + 300 * np.arange(12 * 12)                                 # 5M bars 00:00–12:00
+    h, l, c = np.full(len(ts), 101.0), np.full(len(ts), 99.0), np.full(len(ts), 100.0)
+    at = lambda hh, mm: (hh * 60 + mm) // 5
+    h[at(3, 0)], l[at(4, 0)] = 102.0, 98.0                             # Asian range 98–102
+    h[at(6, 55)] = 110.0                                               # last Asian bar: part of the range
+    h[at(8, 0)], c[at(8, 0)] = 111.0, 109.0                            # breaks above, closes back below: short
+    h[at(9, 0)], c[at(9, 0)] = 112.0, 111.5                            # breaks and holds: no signal
+    l[at(10, 0)], c[at(10, 0)] = 97.0, 99.0                            # sweeps the low, closes back in: long
+    side, key = asian_sweep_sides(ts, h, l, c, 5)
+    assert {int(i): int(side[i]) for i in np.flatnonzero(side)} == {at(8, 0): -1, at(10, 0): 1}
+    assert key[at(8, 0)] != key[at(10, 0)]
+
+
+def test_orb_first_close_outside_each_range():
+    from msle.config import load_session
+    from msle.strategies.displacement import first_per_key, orb_sides
+    s = load_session()                                                 # windows 08:00 and 13:00 London
+    d0 = int(datetime(2027, 1, 13, tzinfo=UTC).timestamp())            # winter: London = UTC
+    ts = d0 + 300 * np.arange(24 * 12)
+    h, l, c = np.full(len(ts), 100.5), np.full(len(ts), 99.5), np.full(len(ts), 100.0)
+    at = lambda hh, mm: (hh * 60 + mm) // 5
+    h[at(8, 10)], l[at(8, 20)] = 101.0, 99.0                           # 08:00–08:30 range 99–101
+    c[at(8, 40)], c[at(8, 45)] = 101.5, 98.0                           # first close outside: long
+    c[at(13, 15)] = 102.0                                              # inside the NY range bars: ignored
+    c[at(13, 50)], h[at(13, 50)] = 98.5, 100.5                         # NY range is 99.5–100.5 (highs, not closes): short
+    side, key = orb_sides(ts, h, l, c, 5, s, 30)
+    first = first_per_key(np.flatnonzero(side), key)
+    assert [(int(i), int(side[i])) for i in first] == [(at(8, 40), 1), (at(13, 50), -1)]

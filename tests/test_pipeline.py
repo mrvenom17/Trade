@@ -79,7 +79,7 @@ def test_onnx_matches_lightgbm(result):
     assert diff <= PARITY_TOL
 
 
-@pytest.mark.parametrize("trigger", ["displacement", "displacement_pullback", "vwap_fade"])
+@pytest.mark.parametrize("trigger", ["displacement", "displacement_pullback", "vwap_fade", "asian_sweep", "session_orb"])
 @pytest.mark.parametrize("tf", ["5m", "15m"])
 def test_every_trigger_and_timeframe_builds_events(m1_path, trigger, tf):
     from backtest import load_m1
