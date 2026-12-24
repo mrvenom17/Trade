@@ -1,0 +1,10 @@
+{
+  "valid_until": "2000-01-01",
+  "minutes_before": 5,
+  "minutes_after": 5,
+  "flatten": false,
+  "flatten_lead_min": 2,
+  "events": [
+    {"utc": "2027-01-08T13:30:00Z", "name": "example: US Non-Farm Payrolls (replace with the real calendar)"}
+  ]
+}

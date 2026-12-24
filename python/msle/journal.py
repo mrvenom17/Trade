@@ -21,6 +21,11 @@ class Journal:
         q = "SELECT ts, kind, data FROM events" + (" WHERE kind = ?" if kind else "") + " ORDER BY rowid"
         return [{"ts": t, "kind": k, **json.loads(d)} for t, k, d in self.db.execute(q, (kind,) if kind else ())]
 
+    def tail(self, after: int) -> tuple[int, list[dict]]:
+        """Events with rowid > after, and the last rowid seen (for incremental forwarding)."""
+        rows = self.db.execute("SELECT rowid, ts, kind, data FROM events WHERE rowid > ? ORDER BY rowid", (after,)).fetchall()
+        return (rows[-1][0] if rows else after), [{"ts": t, "kind": k, **json.loads(d)} for _, t, k, d in rows]
+
     def load_state(self) -> dict:
         return {k: json.loads(v) for k, v in self.db.execute("SELECT k, v FROM state")}
 

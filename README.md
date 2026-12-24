@@ -14,7 +14,7 @@ the ZeroMQ/FlatBuffers/Redis multi-process stack and the React cockpit.
 | :-- | :-- | :-- |
 | 1 | 6-gate Risk Gatekeeper, MT5 executor, mock MT5, SQLite journal | **done** |
 | 2 | Research lab: Dukascopy ingest, features, triple-barrier, purged WFO LightGBM, Monte Carlo, ONNX export | **built**, tested on synthetic data; first real run pending the data download |
-| 3 | Live asyncio engine, real `MetaTrader5` adapter, Telegram alerts + `/kill`, Windows NSSM deploy, 2-week demo | |
+| 3 | Live asyncio engine, real `MetaTrader5` adapter, Telegram alerts + `/kill`, Windows NSSM deploy, 2-week demo | engine, Telegram, news blackout, operator CLI **built and tested on MockMT5**; MT5 adapter, deploy and demo pending a strategy that clears the gate |
 | 4 | Cockpit UI | after Phase 3 is stable on demo |
 
 ## Layout
@@ -22,7 +22,8 @@ the ZeroMQ/FlatBuffers/Redis multi-process stack and the React cockpit.
 ```text
 config/risk_limits.json      prop-firm caps, sizing, spread filter (all gatekeeper parameters)
 config/session_xauusd.json   London windows, 5 PM New York rollover blackout, hard flatten time
-config/research.json         trigger, barrier geometry, costs, WFO windows, LightGBM, promotion gate
+config/research.json         trigger, barrier geometry, costs, WFO windows, LightGBM/logreg, promotion gate
+config/news_blackout.json    high-impact USD release times (UTC), ±5 min window, valid_until
 python/msle/
   models.py                  OrderIntent, Decision, Fill, Tick, State
   config.py                  JSON → frozen dataclasses, with sanity checks
@@ -31,6 +32,10 @@ python/msle/
   broker.py                  the MetaTrader5 calls we use (Protocol + constants)
   mock_mt5.py                in-memory MT5: fills, SL/TP, gaps, slippage, failure injection
   journal.py                 SQLite event log + persisted gatekeeper state
+  engine.py                  asyncio loop: ticks → bars → strategy → gatekeeper; Telegram task; --broker mock|mt5
+  telegram.py                Bot API client (stdlib): alerts, /status, /kill; only the configured chat
+  news.py                    news blackout calendar: entry gate, optional pre-event flatten, fails closed
+  cli.py                     operator CLI: status, reset-kill, reset-daily-lock, news (engine stopped)
   sessions.py                session windows, rollover, trading-day reset, flatten rule (live + research)
   features.py                stationary features shared by research and live (no lookahead)
   strategies/displacement.py Stage A triggers: displacement, displacement_pullback, vwap_fade
@@ -149,12 +154,33 @@ Dukascopy bar). `MAX_SPREAD_POINTS` gets tuned after the Phase 3 demo measures t
   1.5× its distance still can't breach the floor. One position at a time.
 - **Session:** entries only 08:00–11:00 and 13:00–16:30 London time, Mon–Fri, never within
   30 min before / 60 min after 17:00 New York.
+- **News:** no entries from 5 min before to 5 min after each event in `config/news_blackout.json`
+  (gate 2). With `flatten: true`, positions are also closed `flatten_lead_min` before the window.
+  After `valid_until`, every entry is refused, so a calendar that hasn't been updated blocks trading
+  instead of allowing it. The shipped file is a template that has already expired: fill it in before a demo.
 - **Hard flatten:** 20:30 UTC. Outside session open → flatten time, any position is closed
   (this also covers weekends and a restart after the cutoff).
+
+## Running the engine
+
+```bash
+python -m msle.engine --broker mock --no-telegram      # Mac: MockMT5 random walk, NullStrategy
+python -m msle.engine --broker mock                    # same, with Telegram from .env
+python -m msle.cli status                              # journal state, engine heartbeat
+python -m msle.cli reset-kill --reason "..."           # engine stopped; asks to confirm
+python -m msle.cli reset-daily-lock --reason "..."     # re-locks at once if still below the floor
+python -m msle.cli news                                # calendar validity and the next events
+```
+
+Telegram accepts commands only from `TELEGRAM_CHAT_ID`: `/status` and `/kill <reason>`. There is
+no reset over Telegram. Fills, closes, locks, kills and engine errors are pushed as they're
+journaled. Open positions keep their server-side SL/TP when the engine stops.
 
 ## Before going live
 
 - Set `initial_balance` to the evaluation account's starting balance.
+- Fill `config/news_blackout.json` with the firm's high-impact events and a real `valid_until`.
+- `--broker mt5` (`engine.connect_mt5`) has not run yet: first contact is on the Windows VPS.
 - Confirm the firm's reset time and timezone, and change `day_reset_*` if it differs.
 - Check the broker's XAUUSD contract size, commission and filling mode (`ORDER_FILLING_IOC`
   default in `Executor`) on the demo account.

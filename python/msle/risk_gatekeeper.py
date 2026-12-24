@@ -4,7 +4,7 @@ Every method takes `now` (an aware datetime) instead of reading a clock, so test
 system at any instant. The app calls on_tick() and supervise() on every tick (or at least
 once a second) and submit() for each intent.
 
-Gates, in order: 1 state · 2 session/rollover · 3 drawdown · 4 tilt · 5 spread · 6 sizing.
+Gates, in order: 1 state · 2 session/rollover/news · 3 drawdown · 4 tilt · 5 spread · 6 sizing.
 Drawdown is prop-firm style: the daily baseline is max(balance, equity) at the trading-day
 reset (default 17:00 New York = 00:00 UTC+2/+3 platform time); floating PnL always counts.
 """
@@ -18,12 +18,15 @@ from .config import RiskLimits, Session
 from .executor import Executor
 from .journal import Journal
 from .models import Decision, Fill, OrderIntent, State, Tick
+from .news import NewsCalendar
 from .sessions import day_start, flat_required, in_rollover, in_session
 
 
 class RiskGatekeeper:
-    def __init__(self, broker: m.Broker, executor: Executor, journal: Journal, limits: RiskLimits, session: Session):
+    def __init__(self, broker: m.Broker, executor: Executor, journal: Journal, limits: RiskLimits, session: Session,
+                 news: NewsCalendar | None = None):
         self.b, self.ex, self.j, self.L, self.S = broker, executor, journal, limits, session
+        self.news = news
         self.state = State.INIT
         self.spreads: deque[tuple[datetime, float]] = deque()
         p = journal.load_state()
@@ -87,7 +90,8 @@ class RiskGatekeeper:
         if eq <= self.daily_floor and self.daily_lock != self.day:
             self._lock(now, f"daily floor {self.daily_floor:.2f} breached, equity {eq:.2f}")
 
-        flat = self.kill_reason or self.daily_lock == self.day or flat_required(now, self.S)
+        flat = (self.kill_reason or self.daily_lock == self.day or flat_required(now, self.S)
+                or (self.news is not None and self.news.flatten_due(now)))
         if flat and (self._positions() or self.b.orders_get(symbol=self.L.symbol)):
             self._set(State.FLATTENING, now)
             self.ex.flatten_all(now)
@@ -143,6 +147,8 @@ class RiskGatekeeper:
             return rej("session", "outside session windows")
         if in_rollover(now, self.S):
             return rej("session", "rollover blackout")
+        if self.news is not None and (why := self.news.blocked(now)):
+            return rej("news", why)
         # 3 drawdown
         eq = self.b.account_info().equity
         if eq <= self.floor:
