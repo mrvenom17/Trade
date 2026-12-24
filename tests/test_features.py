@@ -155,3 +155,42 @@ def test_orb_first_close_outside_each_range():
     side, key = orb_sides(ts, h, l, c, 5, s, 30)
     first = first_per_key(np.flatnonzero(side), key)
     assert [(int(i), int(side[i])) for i in first] == [(at(8, 40), 1), (at(13, 50), -1)]
+
+
+# ---- causal context features --------------------------------------------------------------
+def ctx_bars(days=30):
+    return random_bars(n=days * 288, seed=3, t0=ts(2027, 1, 4, 0))           # continuous 5M, 30 days
+
+
+def test_context_no_lookahead_and_live_window_parity():
+    from msle.features import CONTEXT, CONTEXT_WARMUP_DAYS
+    b = ctx_bars()
+    full = bar_features(b, context=True)
+    names = CONTEXT + ("trend_eff",)
+    for k in (3000, 6001, 7777):
+        part = bar_features({x: v[:k] for x, v in b.items()}, context=True)
+        for name in names:
+            np.testing.assert_allclose(part[name], full[name][:k], rtol=0, atol=1e-12, equal_nan=True, err_msg=name)
+    tail = bar_features({x: v[-(CONTEXT_WARMUP_DAYS + 1) * 288:] for x, v in b.items()}, context=True)
+    for name in names:
+        assert np.isfinite(full[name][-1]) and tail[name][-1] == pytest.approx(full[name][-1], abs=1e-9), name
+
+
+def test_daily_context_values():
+    from msle.features import daily_context
+    # one bar per trading day, each at 12:00 UTC: day D's high = 100 + D, low = 90 + D, close = 95 + D
+    t = np.array([ts(2027, 1, 4 + d, 12) for d in range(25)])
+    d = np.arange(25.0)
+    ctx = daily_context(t, 100 + d, 90 + d, 95 + d)
+    assert np.isnan(ctx["prev_h"][0]) and ctx["prev_h"][7] == 106 and ctx["prev_l"][7] == 96 and ctx["prev_c"][7] == 101
+    assert ctx["atr5d"][21] == pytest.approx(10.0) and ctx["atr20d"][21] == pytest.approx(10.0)   # TR = max(10, |H-pC| 6, |L-pC| 4)
+    assert ctx["trend_eff"][10] == pytest.approx(1.0)                        # a straight line is perfectly efficient
+
+
+def test_hourly_atr_uses_only_closed_hours():
+    from msle.features import hourly_atr
+    b = ctx_bars(days=3)
+    a = hourly_atr(b["ts"], b["h"], b["l"], b["c"], 5)
+    # bar at 15:00 (opens on the hour) sees hours up to 14:00; bar at 15:55 closes the 15:00 hour
+    i0 = int(np.flatnonzero(b["ts"] == ts(2027, 1, 5, 15, 0))[0])
+    assert a[i0] == a[i0 - 1] and a[i0 + 10] == a[i0] and a[i0 + 11] != a[i0]

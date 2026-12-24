@@ -10,7 +10,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-research = ["polars>=1.0", "pandas>=2.0", "lightgbm>=4.3", "onnxmltools>=1.12", "onnx>=1.16"]   # macOS: brew install libomp
+research = ["polars>=1.0", "pandas>=2.0", "lightgbm>=4.3", "scikit-learn>=1.4", "onnxmltools>=1.12",
+            "skl2onnx>=1.16", "onnx>=1.16"]   # macOS: brew install libomp
 dev = ["pytest>=8"]
 
 [tool.setuptools.packages.find]

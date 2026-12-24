@@ -21,6 +21,11 @@ OB_CAP = 10.0              # ATR units; also the value when no unmitigated OB ex
 
 FEATURES = ("side", "body_atr", "efficiency", "gk_vol", "gk_ratio", "spread_atr", "vwap_z",
             "tod_sin", "tod_cos", "ob_bull_d", "ob_bear_d")
+# Optional causal context (bar_features(..., context=True)): prior trading day's high/low/close distance in
+# bar ATR, bar ATR / 1h ATR, and daily ATR(5) / ATR(20) over the prior days.
+CONTEXT = ("d_prev_h", "d_prev_l", "d_prev_c", "atr_bar_1h", "atr_5d_20d")
+FEATURES_CTX = FEATURES + CONTEXT
+CONTEXT_WARMUP_DAYS = 22   # trading days the live window must span for exact context values (20 + prior + partial first)
 
 
 def garman_klass(o, h, l, c):
@@ -109,8 +114,43 @@ def ob_distances(o, h, l, c, a, k=1.5, lookback=10, max_age=288):
     return bull_d, bear_d
 
 
-def bar_features(b: dict, tf_min: int = 5, atr_n: int = 14, ob_k: float = 1.5) -> dict:
-    """All per-bar features (every FEATURES name except `side`), plus `atr`. NaN during warm-up."""
+def _lag_mean(x, n):
+    """Mean of x over the n entries before each index (NaN until there are n)."""
+    return np.r_[np.nan, rolling_mean(x, n)[:-1]] if len(x) else x
+
+
+def daily_context(ts, h, l, c) -> dict:
+    """Per-bar values from completed trading days (17:00 New York reset) before the bar's day:
+    prev_h / prev_l / prev_c, atr5d / atr20d (simple means of daily true range over the prior 5 / 20 days),
+    trend_eff = |C[D-1] - C[D-6]| / sum |C[i] - C[i-1]|, i = D-5..D-1, and `day` (trading day id)."""
+    day = trading_day_ids(ts)
+    _, start, inv = np.unique(day, return_index=True, return_inverse=True)
+    dh, dl = np.maximum.reduceat(h, start), np.minimum.reduceat(l, start)
+    dc = c[np.r_[start[1:], len(c)] - 1]
+    pc = np.r_[np.nan, dc[:-1]]
+    tr = np.where(np.isnan(pc), dh - dl, np.maximum(dh - dl, np.maximum(np.abs(dh - pc), np.abs(dl - pc))))
+    absdiff = np.abs(np.diff(dc, prepend=dc[0]))            # day 0 never falls inside a window used below
+    num = np.r_[np.full(6, np.nan), np.abs(dc[5:-1] - dc[:-6])][: len(dc)]
+    with np.errstate(invalid="ignore", divide="ignore"):
+        per_day = {"prev_h": np.r_[np.nan, dh[:-1]], "prev_l": np.r_[np.nan, dl[:-1]], "prev_c": pc,
+                   "atr5d": _lag_mean(tr, 5), "atr20d": _lag_mean(tr, 20), "trend_eff": num / (_lag_mean(absdiff, 5) * 5)}
+    return {"day": day, **{k: v[inv] for k, v in per_day.items()}}
+
+
+def hourly_atr(ts, h, l, c, tf_min: int, n: int = 14) -> np.ndarray:
+    """Wilder ATR(n) of 1h bars built from these bars, as of each bar's close: the last hour that has
+    closed by then (the bar's own hour only when the bar ends on the hour)."""
+    ts = np.asarray(ts, dtype=np.int64)
+    hour = ts // 3600
+    _, start, inv = np.unique(hour, return_index=True, return_inverse=True)
+    a1 = atr(np.maximum.reduceat(h, start), np.minimum.reduceat(l, start), c[np.r_[start[1:], len(c)] - 1], n)
+    k = inv - ((ts + tf_min * 60) % 3600 != 0)               # previous hour unless this bar closes it
+    return np.where(k >= 0, a1[np.maximum(k, 0)], np.nan)
+
+
+def bar_features(b: dict, tf_min: int = 5, atr_n: int = 14, ob_k: float = 1.5, context: bool = False) -> dict:
+    """All per-bar features (every FEATURES name except `side`, plus CONTEXT if `context`), `atr`, and with
+    context also `trend_eff`. NaN during warm-up."""
     o, h, l, c = (np.asarray(b[x], dtype=np.float64) for x in "ohlc")
     a = atr(h, l, c, atr_n)
     gk = garman_klass(o, h, l, c)
@@ -130,11 +170,17 @@ def bar_features(b: dict, tf_min: int = 5, atr_n: int = 14, ob_k: float = 1.5) -
             "tod_cos": np.cos(2 * np.pi * close_min / 1440.0),
         }
     f["ob_bull_d"], f["ob_bear_d"] = ob_distances(o, h, l, c, a, ob_k)
+    if context:
+        d = daily_context(b["ts"], h, l, c)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            f.update(d_prev_h=(c - d["prev_h"]) / a, d_prev_l=(c - d["prev_l"]) / a, d_prev_c=(c - d["prev_c"]) / a,
+                     atr_bar_1h=a / hourly_atr(b["ts"], h, l, c, tf_min, atr_n), atr_5d_20d=d["atr5d"] / d["atr20d"],
+                     trend_eff=d["trend_eff"])
     return f
 
 
-def vectors(f: dict, idx, side) -> np.ndarray:
-    """Model input rows in FEATURES order for bar indices `idx` with trade direction `side`."""
+def vectors(f: dict, idx, side, names=FEATURES) -> np.ndarray:
+    """Model input rows in `names` order (FEATURES or FEATURES_CTX) for bar indices `idx`, trade direction `side`."""
     idx = np.asarray(idx)
-    cols = [np.broadcast_to(np.asarray(side, dtype=np.float64), idx.shape)] + [f[k][idx] for k in FEATURES[1:]]
+    cols = [np.broadcast_to(np.asarray(side, dtype=np.float64), idx.shape)] + [f[k][idx] for k in names[1:]]
     return np.column_stack(cols).astype(np.float32)

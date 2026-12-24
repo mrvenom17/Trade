@@ -83,7 +83,8 @@ Dukascopy M1 bid/ask ─► 5M/15M mid bars ─► features (msle/features.py) �
                   final fit on latest 6mo ─► challenger.onnx + json ◄── Monte Carlo gate ─► --promote
 ```
 
-- **Parity:** research and live call the same `bar_features` and `strategies/displacement.py` triggers. Values at bar t
+- **Parity:** research and live call the same `bar_features` and `strategies/displacement.py` triggers.
+  With `context=True` the live window must span `CONTEXT_WARMUP_DAYS` (22) trading days of bars (tested). Values at bar t
   use only bars ≤ t, and the last `WARMUP_BARS` (600) bars reproduce full-history values (both tested).
 - **Features (`FEATURES` order):** side, body/ATR, bar efficiency, GK vol (20), GK vol ratio (20/100),
   spread/ATR, session-VWAP z (resets 17:00 NY; volume-0 falls back to equal weight), sin/cos of the

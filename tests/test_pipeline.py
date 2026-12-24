@@ -103,3 +103,39 @@ def test_spread_override_sets_cost_and_feature(m1_path):
     cfg = {**load_config(), "spread_override": 0.05}
     wide, narrow = build_events(m1, load_config(), load_session()), build_events(m1, cfg, load_session())
     assert narrow["r_net"].mean() > wide["r_net"].mean()   # same signals, cheaper fills (floor 0.10 not applied)
+
+
+@pytest.mark.parametrize("model", ["logreg", "lightgbm"])
+def test_logreg_and_breakeven_export_with_parity(m1_path, model):
+    from msle.config import load_session
+    from walk_forward import breakeven_p, build_events, take_mask
+    from msle.features import FEATURES_CTX
+    from backtest import load_m1
+    cfg = {**load_config(), "context_features": True, "model": model, "threshold": "breakeven"}
+    cfg["lgbm"] = {**cfg["lgbm"], "n_estimators": 40, "min_child_samples": 20}
+    ev = build_events(load_m1([m1_path]), cfg, load_session())
+    assert ev["X"].shape[1] == len(FEATURES_CTX) and np.isfinite(ev["X"]).all()
+    m, th, info = fit_with_threshold(ev["X"], ev["y"], ev["r_net"], ev["t0"], ev["t1"], cfg)
+    assert th == "breakeven" and m is not None
+    blob = to_onnx(m, ev["X"].shape[1])
+    p = onnx_proba(blob, ev["X"])
+    assert np.abs(p - proba(m, ev["X"])).max() <= PARITY_TOL
+    be = breakeven_p(ev["comm_r"], cfg["tp_atr"] / cfg["sl_atr"])
+    assert (take_mask(p, th, ev["comm_r"], cfg) == (p > be)).all() and 0.4 < be.mean() < 0.45   # b = 1.5
+
+
+def test_locked_eval_runs_and_rules_are_subsets(m1_path):
+    from backtest import load_m1
+    from locked_eval import TREND_EFF, evaluate, locked_config, rule_masks
+    from msle.config import load_session
+    cfg = {**locked_config(), "train": "2mo", "min_val_trades": 5}
+    table, verdicts = evaluate(load_m1([m1_path]), (2027,), cfg=cfg)
+    assert set(verdicts) == {"trend_eff", "logreg"} and all("pass" in v for v in verdicts.values())
+    assert set(table["rule"]) == {"every signal", "trend_eff", "logreg", "every signal (logreg months)"}
+    from walk_forward import build_events
+    ev = build_events(load_m1([m1_path]), cfg, load_session())
+    masks = rule_masks(ev, cfg)
+    te_sel = masks["trend_eff"][0]
+    assert ((ev["trend_eff"][te_sel] >= TREND_EFF[0]) & (ev["trend_eff"][te_sel] <= TREND_EFF[1])).all()
+    took, tested = masks["logreg"]
+    assert not (took & ~tested).any() and tested.any()

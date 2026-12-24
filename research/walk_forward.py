@@ -3,7 +3,10 @@
     python research/walk_forward.py [--data research/data/xauusd_m1_2025.parquet ...]
         [--trigger displacement|displacement_pullback|vwap_fade] [--timeframe 5m|15m] [--spread-override 0.25]
 
-Trigger, timeframe and spread default to config/research.json. --spread-override replaces the
+Trigger, timeframe, spread, model (lightgbm | logreg), threshold (grid | breakeven) and the causal
+context features default to config/research.json.
+threshold "grid": p chosen on the inner validation slice (below). "breakeven": take a trade when
+p > (1 + c_R) / (1 + b), its own break-even probability (c_R = commission in R, b = TP/SL); no tuning. --spread-override replaces the
 Dukascopy spread with a constant (ask = bid + value on every M1 bar, features included) to separate
 signal edge from spread drag.
 
@@ -15,6 +18,7 @@ embargo + test period (t1 >= test_start - embargo). The probability threshold is
 Writes research/out/wfo_trades.parquet and research/out/wfo_summary.json.
 """
 import argparse
+import inspect
 import json
 from pathlib import Path
 
@@ -22,10 +26,13 @@ import numpy as np
 import pandas as pd
 import polars as pl
 from lightgbm import LGBMClassifier
+from sklearn.linear_model import LogisticRegression
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import StandardScaler
 
 from backtest import ROOT, auc, load_config, load_m1, m1_arrays, simulate_account, summarize, to_bars, windows
 from msle.config import load_risk, load_session
-from msle.features import FEATURES, bar_features, trading_day_ids, vectors
+from msle.features import FEATURES, FEATURES_CTX, bar_features, trading_day_ids, vectors
 from msle.strategies.displacement import (TRIGGERS, asian_sweep_sides, fade_sides, first_per_key, orb_sides,
                                           pullback_price, sides, tradable)
 from triple_barrier import NO_DATA, label
@@ -57,7 +64,7 @@ def build_events(m1: pl.DataFrame, cfg: dict, session) -> dict:
         raise ValueError(f"trigger must be one of {TRIGGERS}, not {trig!r}")
     m1 = apply_spread_override(m1, cfg.get("spread_override"))
     bars = to_bars(m1, tf)
-    f = bar_features(bars, tf, cfg["atr_period"], k)
+    f = bar_features(bars, tf, cfg["atr_period"], k, context=cfg.get("context_features", False))
     close_ts = bars["ts"] + tf * 60
     key = None
     if trig == "vwap_fade":
@@ -80,7 +87,7 @@ def build_events(m1: pl.DataFrame, cfg: dict, session) -> dict:
         cand = cand[np.sign(f["vwap_z"][cand]) == side[cand]]
     elif flt != "none":
         raise ValueError(f"trend_filter must be 'none' or 'vwap_aligned', not {flt!r}")
-    X = vectors(f, cand, side[cand])
+    X = vectors(f, cand, side[cand], feature_names(cfg))
     ok = np.isfinite(X).all(axis=1)
     cand, X = cand[ok], X[ok]
     limit = pullback_price(bars["o"][cand], bars["c"][cand], cfg["pullback_frac"]) \
@@ -91,24 +98,62 @@ def build_events(m1: pl.DataFrame, cfg: dict, session) -> dict:
     ev = {"t0": lab.pop("t_in")[good], "side": side[cand][good].astype(np.int8), "X": X[good],
           **{key: v[good] for key, v in lab.items()}}
     ev["day"] = trading_day_ids(ev["t0"])
+    if "trend_eff" in f:                                  # context on: kept for rule-based regime filters
+        ev["trend_eff"] = f["trend_eff"][cand][good]
     return ev
 
 
+MODELS = ("lightgbm", "logreg")
+THRESHOLDS = ("grid", "breakeven")
+
+
+def feature_names(cfg: dict) -> tuple[str, ...]:
+    return FEATURES_CTX if cfg.get("context_features", False) else FEATURES
+
+
 def _model(cfg):
+    name = cfg.get("model", "lightgbm")
+    if name == "logreg":                          # scaler is fit inside each training fit only
+        kw = dict(cfg["logreg"])
+        if "alpha" in inspect.signature(LogisticRegression).parameters:     # scikit-learn >= 1.10: alpha = 1 / C
+            kw["alpha"] = 1.0 / kw.pop("C")
+        return Pipeline([("scaler", StandardScaler()), ("logreg", LogisticRegression(**kw))])
+    if name != "lightgbm":
+        raise ValueError(f"model must be one of {MODELS}, not {name!r}")
     return LGBMClassifier(**cfg["lgbm"])
+
+
+def breakeven_p(comm_r, b: float) -> np.ndarray:
+    """Probability of TP-first at which a trade's expected net R is 0: p·b - (1 - p) - c_R = 0."""
+    return (1 + np.asarray(comm_r, dtype=np.float64)) / (1 + b)
+
+
+def take_mask(p, th, comm_r, cfg) -> np.ndarray:
+    """th: a probability (grid) or "breakeven"."""
+    if th == "breakeven":
+        return np.asarray(p) > breakeven_p(comm_r, cfg["tp_atr"] / cfg["sl_atr"])
+    return np.asarray(p) >= th
 
 
 def frame(X) -> pd.DataFrame:
     """Model input with feature names, for fit and predict alike (sklearn warns on a mismatch)."""
-    return pd.DataFrame(np.asarray(X, dtype=np.float32), columns=list(FEATURES))
+    X = np.asarray(X, dtype=np.float32)
+    return pd.DataFrame(X, columns=list(FEATURES_CTX[: X.shape[1]]))
 
 
 def proba(model, X) -> np.ndarray:
     return model.predict_proba(frame(X))[:, 1]
 
 
-def fit_with_threshold(X, y, r, t0, t1, cfg) -> tuple[LGBMClassifier | None, float, dict]:
-    """Fit on the purged early part, choose p on the late part, refit on everything."""
+def fit_with_threshold(X, y, r, t0, t1, cfg) -> tuple[object | None, float | str, dict]:
+    """grid: fit on the purged early part, choose p on the late part, refit on everything.
+    breakeven: fit on everything; the threshold is each trade's break-even probability."""
+    if cfg.get("threshold", "grid") == "breakeven":
+        if len(np.unique(y)) < 2:
+            return None, "breakeven", {"n_train": int(len(y)), "skipped": "one class only"}
+        return _model(cfg).fit(frame(X), y), "breakeven", {"n_train": int(len(y))}
+    if cfg.get("threshold", "grid") != "grid":
+        raise ValueError(f"threshold must be one of {THRESHOLDS}, not {cfg['threshold']!r}")
     emb = cfg["embargo_h"] * 3600
     order = np.argsort(t0, kind="stable")
     split = t0[order[int(len(order) * (1 - cfg["val_frac"]))]] if len(order) else 0
@@ -150,9 +195,10 @@ def walk_forward(ev: dict, cfg: dict) -> tuple[pl.DataFrame, list[dict]]:
             continue
         p = proba(model, ev["X"][test])
         idx = np.flatnonzero(test)
-        info.update(test_auc=auc(ev["y"][idx], p), taken=int((p >= th).sum()))
+        take = take_mask(p, th, ev["comm_r"][idx], cfg)
+        info.update(test_auc=auc(ev["y"][idx], p), taken=int(take.sum()))
         folds.append(info)
-        rows.append(pl.DataFrame({"i": idx, "fold": k, "prob": p, "take": p >= th}))
+        rows.append(pl.DataFrame({"i": idx, "fold": k, "prob": p, "take": take}))
     return (pl.concat(rows) if rows else pl.DataFrame(schema={"i": pl.Int64, "fold": pl.Int64,
                                                                 "prob": pl.Float64, "take": pl.Boolean})), folds
 
@@ -202,13 +248,28 @@ def cli(doc: str, extra=None):
     ap.add_argument("--timeframe", choices=("5m", "15m"))
     ap.add_argument("--spread-override", type=float, help="constant spread in price units, e.g. 0.25")
     ap.add_argument("--trend-filter", choices=("none", "vwap_aligned"))
+    ap.add_argument("--model", choices=MODELS)
+    ap.add_argument("--threshold", choices=THRESHOLDS)
+    ap.add_argument("--context", dest="context_features", action=argparse.BooleanOptionalAction, default=None,
+                    help="add the causal context features (prior-day levels, ATR ratios)")
     ap.add_argument("--from", dest="from_", metavar="YYYY-MM-DD", help="first M1 date used (UTC)")
     ap.add_argument("--to", metavar="YYYY-MM-DD", help="last M1 date used (UTC), e.g. 2025-12-31 to hold out 2026")
+    ap.add_argument("--set", dest="overrides", action="append", default=[], metavar="KEY=JSON",
+                    help="override any config/research.json key, e.g. --set sl_atr=2.0 --set trend_filter='\"vwap_aligned\"'")
     if extra:
         extra(ap)
     args = ap.parse_args()
     cfg = load_config()
-    for key in ("trigger", "timeframe", "spread_override", "trend_filter", "to"):
+    for kv in args.overrides:
+        key, _, val = kv.partition("=")
+        if key not in cfg:
+            ap.error(f"--set {key}: not a config/research.json key")
+        try:
+            cfg[key] = json.loads(val)
+        except json.JSONDecodeError:
+            cfg[key] = val                                # bare strings: --set trend_filter=vwap_aligned
+    for key in ("trigger", "timeframe", "spread_override", "trend_filter", "to", "model", "threshold",
+                "context_features"):
         if getattr(args, key) is not None:
             cfg[key] = getattr(args, key)
     if args.from_:
@@ -218,7 +279,9 @@ def cli(doc: str, extra=None):
 
 def setup(cfg: dict) -> dict:
     return {"trigger": cfg["trigger"], "timeframe": cfg["timeframe"], "spread_override": cfg.get("spread_override"),
-            "trend_filter": cfg.get("trend_filter", "none"), "from": cfg.get("from"), "to": cfg.get("to")}
+            "trend_filter": cfg.get("trend_filter", "none"), "from": cfg.get("from"), "to": cfg.get("to"),
+            "model": cfg.get("model", "lightgbm"), "threshold": cfg.get("threshold", "grid"),
+            "context_features": cfg.get("context_features", False)}
 
 
 def main():
@@ -228,11 +291,12 @@ def main():
     oos.with_columns(t0=pl.Series(ev["t0"][oos["i"].to_numpy()]), r_net=pl.Series(ev["r_net"][oos["i"].to_numpy()]),
                      y=pl.Series(ev["y"][oos["i"].to_numpy()])).write_parquet(OUT / "wfo_trades.parquet")
     summary = {**setup(cfg), "events": int(len(ev["t0"])), "base_rate": float(ev["y"].mean()) if len(ev["y"]) else None,
-               "features": list(FEATURES), "folds": folds, **{k: _public(v) for k, v in res.items()}}
+               "features": list(feature_names(cfg)), "folds": folds, **{k: _public(v) for k, v in res.items()}}
     (OUT / "wfo_summary.json").write_text(json.dumps(summary, indent=2, default=float))
     print(f"{setup(cfg)}: {summary['events']} signals, TP-first base rate {summary['base_rate']:.3f}, {len(folds)} folds")
     for f in folds:
-        print(f"  fold {f['fold']:2d}: train {f['n_train']:4d} test {f['n_test']:3d} p>={f['threshold']:.2f} "
+        th = f["threshold"] if isinstance(f["threshold"], str) else f"p>={f['threshold']:.2f}"
+        print(f"  fold {f['fold']:2d}: train {f['n_train']:4d} test {f['n_test']:3d} {th} "
               f"taken {f.get('taken', 0):3d} test AUC {f.get('test_auc', float('nan')):.3f}")
     for k in ("primary", "meta"):
         s = _public(res[k])

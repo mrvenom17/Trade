@@ -72,6 +72,17 @@ dropped; `vwap_fade` = fade a displacement bar whose close is > 1.5 ATR from ses
 edge from spread drag; never promote a model trained with it. Note `max_hold_min` (60) is only 4
 bars on 15M.
 
+Meta-labeler options (config keys or flags on all three scripts): `model` `lightgbm` | `logreg`
+(StandardScaler + LogisticRegression, exported to ONNX via skl2onnx with the scaler inside the
+graph); `threshold` `grid` | `breakeven` (take when p > (1 + c_R)/(1 + b), no tuning);
+`context_features` / `--context` (prior trading day's high/low/close distance, bar ATR / 1h ATR,
+daily ATR(5)/ATR(20); live needs 22 trading days of bars for these). Any other key:
+`--set key=value`, e.g. `--set sl_atr=2.0 --set trend_filter=vwap_aligned`.
+
+`research/locked_eval.py` (and the notebook's `LOCKED_EVAL` cell) runs the two pre-committed
+session_orb rules on 2020–2024 by year against every signal. The rules and pass criteria are
+fixed inside the file. Run it once, when the download is complete.
+
 ### History and the bid-only download
 
 `dukascopy_ingest.py --bid-only` fetches BID candles only (half the files). Those Parquet bars

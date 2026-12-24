@@ -26,6 +26,11 @@
   "min_val_trades": 20,
   "p_grid": [0.35, 0.70, 0.01],
 
+  "model": "lightgbm",
+  "threshold": "grid",
+  "context_features": false,
+  "logreg": {"C": 1.0, "max_iter": 2000},
+
   "lgbm": {
     "objective": "binary",
     "max_depth": 4,

@@ -22,13 +22,14 @@ from pathlib import Path
 import numpy as np
 import onnxruntime as ort
 import polars as pl
+from sklearn.pipeline import Pipeline
 from onnxmltools import convert_lightgbm
 from onnxmltools.convert.common.data_types import FloatTensorType
 
 from backtest import DATA, ROOT
 from monte_carlo import gate, simulate, trades_per_year
-from msle.features import FEATURES, WARMUP_BARS
-from walk_forward import _public, cli, fit_with_threshold, proba, run, tf_minutes
+from msle.features import CONTEXT_WARMUP_DAYS, WARMUP_BARS
+from walk_forward import _public, cli, feature_names, fit_with_threshold, proba, run, tf_minutes
 
 MODELS = ROOT / "models"
 PARITY_TOL = 1e-5
@@ -42,8 +43,16 @@ def sha256(paths) -> str:
 
 
 def to_onnx(model, n_features: int) -> bytes:
-    onx = convert_lightgbm(model, initial_types=[("input", FloatTensorType([None, n_features]))],
-                           zipmap=False, target_opset=15)
+    """LightGBM via onnxmltools; a scikit-learn Pipeline (scaler + logreg) via skl2onnx, so the scaling is
+    inside the graph. Both: input "input" float32 [n, n_features], output "probabilities" (no ZipMap)."""
+    types = [("input", FloatTensorType([None, n_features]))]
+    if isinstance(model, Pipeline):
+        from skl2onnx import convert_sklearn
+        from skl2onnx.common.data_types import FloatTensorType as SkFloat
+        onx = convert_sklearn(model, initial_types=[("input", SkFloat([None, n_features]))], options={id(model.steps[-1][1]): {"zipmap": False}},
+                              target_opset={"": 15, "ai.onnx.ml": 3})
+    else:
+        onx = convert_lightgbm(model, initial_types=types, zipmap=False, target_opset=15)
     return onx.SerializeToString()
 
 
@@ -77,7 +86,8 @@ def main():
     if model is None:
         raise SystemExit(f"final fit failed: {info}")
 
-    blob = to_onnx(model, len(FEATURES))
+    names = feature_names(cfg)
+    blob = to_onnx(model, len(names))
     Xc = ev["X"][oos["i"].to_numpy()] if oos.height else ev["X"][w]
     diff = float(np.abs(onnx_proba(blob, Xc) - proba(model, Xc)).max())
     if diff > PARITY_TOL:
@@ -86,25 +96,32 @@ def main():
     git = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
     md = {
         "created": datetime.now(UTC).isoformat(timespec="seconds"), "git_commit": git,
-        "feature_names": list(FEATURES), "p_threshold": th, "warmup_bars": WARMUP_BARS,
+        "feature_names": list(names), "model": cfg.get("model", "lightgbm"),
+        "threshold_rule": "breakeven" if th == "breakeven" else "fixed_p",
+        "p_threshold": None if th == "breakeven" else th,      # breakeven: p > (1 + c_R) / (1 + tp_atr / sl_atr)
+        "warmup_bars": WARMUP_BARS,
+        "context_warmup_trading_days": CONTEXT_WARMUP_DAYS if cfg.get("context_features") else 0,
         "timeframe_min": tf_minutes(cfg), "atr_period": cfg["atr_period"],
         "strategy": {"name": cfg["trigger"], "k": cfg["displacement_k"], "trend_filter": cfg.get("trend_filter", "none"),
                      **({"pullback_frac": cfg["pullback_frac"], "pullback_bars": cfg["pullback_bars"]}
                         if cfg["trigger"] == "displacement_pullback" else {}),
-                     **({"vwap_z_min": cfg["vwap_z_min"]} if cfg["trigger"] == "vwap_fade" else {})},
+                     **({"vwap_z_min": cfg["vwap_z_min"]} if cfg["trigger"] == "vwap_fade" else {}),
+                     **({"orb_minutes": cfg["orb_minutes"]} if cfg["trigger"] == "session_orb" else {}),
+                     **({"asian_range_utc": cfg["asian_range_utc"]} if cfg["trigger"] == "asian_sweep" else {})},
         "barriers": {k: cfg[k] for k in ("sl_atr", "tp_atr", "max_hold_min")},
         "costs": {**{k: cfg[k] for k in ("spread_floor", "commission_per_lot", "contract_size")},
                   "spread_override": cfg.get("spread_override")},
         "train_range": [datetime.fromtimestamp(start, UTC).isoformat(), datetime.fromtimestamp(last, UTC).isoformat()],
         "final_fit": info, "data_sha256": sha256(paths), "model_sha256": hashlib.sha256(blob).hexdigest(),
-        "onnx_parity_max_abs": diff, "lgbm": cfg["lgbm"],
+        "onnx_parity_max_abs": diff,
+        "model_params": cfg["logreg"] if cfg.get("model") == "logreg" else cfg["lgbm"],
         "oos": _public(meta), "oos_primary": _public(res["primary"]), "folds": len(folds),
         "monte_carlo": mc, "mc_gate": {"pass": mc_ok, "reasons": mc_why},
     }
     MODELS.mkdir(exist_ok=True)
     (MODELS / "challenger.onnx").write_bytes(blob)
     (MODELS / "challenger.json").write_text(json.dumps(md, indent=2, default=float))
-    print(f"challenger: p>={th:.2f}, OOS {md['oos']}, MC {mc}, parity {diff:.1e}")
+    print(f"challenger: {cfg.get('model', 'lightgbm')}, {th if th == 'breakeven' else f'p>={th:.2f}'}, OOS {md['oos']}, MC {mc}, parity {diff:.1e}")
     print("Monte Carlo gate:", "PASS" if mc_ok else "FAIL: " + "; ".join(mc_why))
 
     if args.promote:
