@@ -10,7 +10,9 @@
 > residential machine with a stable IP region (README, "Broker / prop-firm hosting").
 >
 > **Retired:** the trend_eff regime filter (prior 5-day trend efficiency in [0.38, 0.82]) failed the
-> locked 2020–2024 test (-0.073R, t = -2.00).
+> locked 2020–2024 test (-0.073R, t = -2.00). The session_orb trigger is retired as well: it
+> loses after costs, and no meta-labeler of it passed the Monte Carlo gate. Stage B (the ONNX
+> meta-labeler) is paused until a rules-only Stage A trigger is at least breakeven net of costs.
 
 ## Executive Summary
 

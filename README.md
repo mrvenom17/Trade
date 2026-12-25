@@ -121,6 +121,20 @@ stalled Dukascopy feed is visible at once.
   4 of 5 criteria and fails t ≥ 2. Nothing has been tuned since. `research/audit_logreg.py` is the
   read-only forensic audit of these trades.
 
+### session_orb retired; ML paused (2026-12-25)
+
+- **`ml_stage2.py`** (24/36-month windows over 2020–2025, no `spread_atr`): regularized,
+  calibrated logreg reached positive Brier skill (+0.014) with stable coefficients (93% of signs
+  stable at 36 months). With honest probabilities, though, only 8–16 signals in three years
+  cleared breakeven. LightGBM and catboost were worse. No model passed the Monte Carlo gate.
+- **session_orb is retired.** Every signal loses after costs (−0.03 to −0.07R), and no filter of
+  it produced ≥100 trades with positive EV. The 6-month logreg's +0.093R most likely came from
+  overconfident probabilities clearing the cutoff, not from a real edge.
+- **All meta-labeling is paused** until a raw Stage A trigger is at least breakeven on its own
+  (rules only, net of costs). The ML code stays for that day. `catboost` is not a dependency.
+- **New-trigger protocol:** screen on 2020–2024 only. 2025–2026 stay sealed as the holdout for new
+  triggers (`runner_screen.py` refuses to load 2025+). Note that 2025 already shaped session_orb.
+
 ## Broker / prop-firm hosting
 
 Keep FundingPips accounts **off cloud VPS / datacenter IPs and VPNs**. Run them from a residential
