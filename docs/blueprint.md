@@ -3,6 +3,14 @@
 > The full target design, as specified by the owner. v1 deliberately simplifies it: one asyncio
 > process instead of ZeroMQ + FlatBuffers + Redis, SQLite instead of QuestDB, and no UI until
 > Phase 3 is stable on demo. See the README for what exists today.
+>
+> **Hosting caveat (2026-12-25):** "Windows VPS" below means a broker demo, or a prop firm that
+> explicitly allows VPS use. FundingPips' Help Center prohibits VPN/VPS while accessing the trading
+> account and allows a personal EA with proof of ownership. FundingPips accounts therefore run from a
+> residential machine with a stable IP region (README, "Broker / prop-firm hosting").
+>
+> **Retired:** the trend_eff regime filter (prior 5-day trend efficiency in [0.38, 0.82]) failed the
+> locked 2020–2024 test (-0.073R, t = -2.00).
 
 ## Executive Summary
 

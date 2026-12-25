@@ -112,6 +112,27 @@ stalled Dukascopy feed is visible at once.
   (b) the trend_eff hypothesis: trade session_orb only when the prior 5-day trend efficiency is in
   [0.38, 0.82]. Both are fixed now and are not re-tuned on 2020–2024.
 
+### Locked 2020–2024 result (2026-12-25, `locked_eval.py`)
+
+- **trend_eff: retired.** -0.073R, t = -2.00, positive in 1 of 5 years. It is no longer a candidate.
+  `ev["trend_eff"]` stays in `build_events` only because `locked_eval.py` reads it.
+- **logreg (base + context, breakeven cutoff):** 276 trades, +0.093R (t = 1.39), PF 1.20. Every
+  signal on the same months was -0.075R. Positive in 4 of 5 years; worst yearly MDD 6.3%. It passes
+  4 of 5 criteria and fails t ≥ 2. Nothing has been tuned since. `research/audit_logreg.py` is the
+  read-only forensic audit of these trades.
+
+## Broker / prop-firm hosting
+
+Keep FundingPips accounts **off cloud VPS / datacenter IPs and VPNs**. Run them from a residential
+machine with a stable home IP and region.
+
+- **The rule:** FundingPips' official Help Center (owner-checked 2026-12-25) explicitly prohibits
+  connecting through a VPN or VPS while accessing the trading account. It allows a personal EA with
+  proof of ownership; this repo's Git history is ours. Some third-party sites still say VPS is
+  allowed with a whitelisted static IP, but the Help Center wording governs. Re-check it before
+  each new account, because firm rules change.
+- **The Windows VPS deployment** is for a plain broker demo, or a firm that explicitly allows VPS use.
+
 ## Weekly training on Google Colab
 
 Heavier retraining runs on Colab until the hardware is upgraded. `research/colab_train.ipynb` is
@@ -180,7 +201,8 @@ journaled. Open positions keep their server-side SL/TP when the engine stops.
 
 - Set `initial_balance` to the evaluation account's starting balance.
 - Fill `config/news_blackout.json` with the firm's high-impact events and a real `valid_until`.
-- `--broker mt5` (`engine.connect_mt5`) has not run yet: first contact is on the Windows VPS.
+- `--broker mt5` (`engine.connect_mt5`) has not run yet. Its first run is on a broker demo; see
+  "Broker / prop-firm hosting" before connecting a FundingPips account from a VPS.
 - Confirm the firm's reset time and timezone, and change `day_reset_*` if it differs.
 - Check the broker's XAUUSD contract size, commission and filling mode (`ORDER_FILLING_IOC`
   default in `Executor`) on the demo account.
