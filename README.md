@@ -97,6 +97,13 @@ This includes default runs over `research/data/`, once bid-only years are in tha
 Colab notebook (set `SPREAD_OVERRIDE`). Each request logs `ok 42.1s …` or `retry n …`, so a
 stalled Dukascopy feed is visible at once.
 
+**Symbols:** `--symbol XAUUSD|EURUSD|USDJPY|USATECHIDXUSD`.
+- Each symbol has its own `.bi5` divisor (1e3 / 1e5 / 1e3 / 1e3) and plausible price range,
+  checked on every day; each was verified on 2020-01-07.
+- Files stay separate: `<symbol>_m1_<year>.parquet` and `raw/<SYMBOL>/`. Research defaults
+  (`load_m1`) still read only `xauusd_m1_*`.
+- `research/eda_microstructure.py --symbol …` runs the read-only EDA on any of them.
+
 ### Research status (2026-12-24)
 
 - Stage A on 2025 (0.25 spread, $7/lot, rules only): displacement, pullback, VWAP fade and
@@ -138,7 +145,8 @@ stalled Dukascopy feed is visible at once.
 ### Intraday London/NY XAUUSD parked (2026-12-25)
 
 - **The evidence:** `runner_screen.py` found no breakeven trigger (14 configs, best +0.011R, t = 0.30).
-  `eda_xauusd_2020_2024.py` (read-only microstructure) shows why.
+  `eda_microstructure.py --symbol XAUUSD` (read-only microstructure; first run as
+  `eda_xauusd_2020_2024.py`) shows why.
 - **Where gold's drift lived:** all of 2020–2024's +5,462 bps came from overnight (19:00→01:00 UTC,
   across the 17:00 New York rollover; +2,334), Asia 01–07 UTC (+2,252) and weekends (+920). London
   plus NY 07–19 UTC returned **−172 bps** over the five years.

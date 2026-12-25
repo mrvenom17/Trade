@@ -1,10 +1,14 @@
-"""Download Dukascopy XAUUSD M1 bid/ask candles (optionally ticks) into Parquet.
+"""Download Dukascopy M1 bid/ask candles (optionally ticks) into Parquet, one symbol per run.
 
     python research/dukascopy_ingest.py --from 2025-01-01 --to 2026-11-30
     python research/dukascopy_ingest.py --ticks --from 2026-11-02 --to 2026-11-06
     python research/dukascopy_ingest.py --bid-only --from 2020-01-01 --to 2024-12-31
+    python research/dukascopy_ingest.py --symbol EURUSD --bid-only --from 2020-01-01 --to 2024-12-31
 
-Output: research/data/xauusd_m1_<year>.parquet with
+Symbols (SYMBOLS): XAUUSD, EURUSD, USDJPY, USATECHIDXUSD (Nasdaq 100 CFD). Each has an explicit .bi5
+integer price divisor and a plausible price range; every decoded day is checked against the range, so
+a wrong divisor (a factor of 10 off) stops the run at the first file instead of writing bad prices.
+Output: research/data/<symbol>_m1_<year>.parquet (e.g. eurusd_m1_2020.parquet) with
   ts (UTC, ms) · bid_o/h/l/c · ask_o/h/l/c · volume · spread (= ask_c - bid_c)
 --bid-only fetches half the files: ask_* and spread are null (never synthesized here), volume is
 bid volume only, and research refuses such bars unless a constant --spread-override is given
@@ -32,7 +36,13 @@ import polars as pl
 
 DATA = Path(__file__).resolve().parent / "data"
 URL = "https://datafeed.dukascopy.com/datafeed/{sym}/{d.year:04d}/{m:02d}/{d.day:02d}/{name}"   # month is 0-based
-SCALE = {"XAUUSD": 1000.0}
+SYMBOLS = {                        # .bi5 integer price divisor, plausible price range
+    "XAUUSD": (1e3, (1000.0, 10000.0)),
+    "EURUSD": (1e5, (0.80, 1.50)),
+    "USDJPY": (1e3, (80.0, 200.0)),
+    "USATECHIDXUSD": (1e3, (5000.0, 40000.0)),   # divisor 1e3 as for Dukascopy indices; the range check verifies it
+}
+SCALE = {s: v[0] for s, v in SYMBOLS.items()}
 CANDLE = np.dtype([("t", ">i4"), ("o", ">i4"), ("c", ">i4"), ("l", ">i4"), ("h", ">i4"), ("v", ">f4")])
 TICK = np.dtype([("ms", ">i4"), ("ask", ">i4"), ("bid", ">i4"), ("av", ">f4"), ("bv", ">f4")])
 UA = {"User-Agent": "Mozilla/5.0 (compatible; msle-research)"}
@@ -94,13 +104,25 @@ def _url(sym, d, name):
     return URL.format(sym=sym, d=d, m=d.month - 1, name=name)
 
 
+def check_prices(df: pl.DataFrame | None, sym: str, d: date, cols=("bid_l", "bid_h")) -> pl.DataFrame | None:
+    """Every price inside the symbol's plausible range, or the divisor (or the symbol) is wrong."""
+    if df is None or not df.height:
+        return df
+    lo, hi = SYMBOLS[sym][1]
+    pmin, pmax = min(df[c].min() for c in cols), max(df[c].max() for c in cols)
+    if not (lo <= pmin and pmax <= hi):
+        raise ValueError(f"{sym} {d}: prices {pmin:g}..{pmax:g} outside {lo:g}..{hi:g}: "
+                         f"wrong .bi5 divisor {SCALE[sym]:g}?")
+    return df
+
+
 def day_m1(sym: str, d: date, bid_only: bool = False) -> pl.DataFrame | None:
     raw = DATA / "raw" / sym / f"{d:%Y/%m/%d}"
     bid = decode(fetch(_url(sym, d, "BID_candles_min_1.bi5"), raw / "BID_m1.bi5"), CANDLE)
     if bid_only:
-        return merge_day(bid, None, d, SCALE[sym])
+        return check_prices(merge_day(bid, None, d, SCALE[sym]), sym, d)
     ask = decode(fetch(_url(sym, d, "ASK_candles_min_1.bi5"), raw / "ASK_m1.bi5"), CANDLE)
-    return merge_day(bid, ask, d, SCALE[sym])
+    return check_prices(merge_day(bid, ask, d, SCALE[sym]), sym, d, ("bid_l", "bid_h", "ask_l", "ask_h"))
 
 
 def merge_day(bid: np.ndarray, ask: np.ndarray | None, d: date, scale: float) -> pl.DataFrame | None:
@@ -157,7 +179,8 @@ def day_ticks(sym: str, d: date) -> pl.DataFrame | None:
                                         "ask_vol": t["av"].astype(np.float64)}))
     if not frames:
         return None
-    return pl.concat(frames).with_columns(pl.from_epoch("ts", time_unit="ms").dt.replace_time_zone("UTC"))
+    df = pl.concat(frames).with_columns(pl.from_epoch("ts", time_unit="ms").dt.replace_time_zone("UTC"))
+    return check_prices(df, sym, d, ("bid", "ask"))
 
 
 def days(start: date, end: date):
@@ -170,7 +193,7 @@ def days(start: date, end: date):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--symbol", default="XAUUSD")
+    ap.add_argument("--symbol", default="XAUUSD", choices=sorted(SYMBOLS))
     ap.add_argument("--from", dest="start", type=date.fromisoformat, required=True)
     ap.add_argument("--to", dest="end", type=date.fromisoformat, required=True)
     ap.add_argument("--ticks", action="store_true", help="hourly tick files instead of M1 candles")

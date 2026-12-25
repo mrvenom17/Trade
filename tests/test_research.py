@@ -53,6 +53,22 @@ def test_bid_only_bars_are_marked_and_refused_without_a_spread_override():
     assert not is_bid_only(validate(merge_day(bid, bid, date(2020, 1, 6), 1000.0)))
 
 
+def test_symbol_divisors_and_price_range_check():
+    from dukascopy_ingest import SCALE, SYMBOLS, check_prices
+    assert SCALE == {"XAUUSD": 1e3, "EURUSD": 1e5, "USDJPY": 1e3, "USATECHIDXUSD": 1e3}
+    eur = candles([(0, 112345, 112400, 112300, 112380, 1.5)])       # 1.12345 at the EURUSD divisor
+    df = merge_day(eur, None, date(2021, 3, 1), SCALE["EURUSD"])
+    assert df["bid_o"][0] == pytest.approx(1.12345) and check_prices(df, "EURUSD", date(2021, 3, 1)) is df
+    with pytest.raises(ValueError, match="divisor"):                # read with the gold divisor: 112.3
+        check_prices(merge_day(eur, None, date(2021, 3, 1), SCALE["XAUUSD"]), "EURUSD", date(2021, 3, 1))
+    jpy = candles([(0, 109512, 109600, 109400, 109550, 2.0)])       # 109.512
+    assert check_prices(merge_day(jpy, None, date(2021, 3, 1), SCALE["USDJPY"]), "USDJPY", date(2021, 3, 1)) is not None
+    with pytest.raises(ValueError):
+        check_prices(merge_day(jpy, None, date(2021, 3, 1), SCALE["EURUSD"]), "USDJPY", date(2021, 3, 1))
+    assert check_prices(None, "EURUSD", date(2021, 3, 1)) is None
+    assert set(SYMBOLS) == set(SCALE) and all(lo < hi for _, (lo, hi) in SYMBOLS.values())
+
+
 # ---- walk-forward plumbing -----------------------------------------------------------------
 def test_windows_roll_monthly():
     w = windows(ts(2025, 1, 1), ts(2025, 12, 31), "6mo", "1mo")
