@@ -108,7 +108,14 @@ THRESHOLDS = ("grid", "breakeven")
 
 
 def feature_names(cfg: dict) -> tuple[str, ...]:
-    return FEATURES_CTX if cfg.get("context_features", False) else FEATURES
+    """Model inputs: FEATURES (+ CONTEXT), minus cfg["exclude_features"]. spread_atr is excluded by
+    default: on bid-only history with a constant spread it is just spread / ATR, and live spreads
+    differ. Spread is enforced by the gatekeeper's spread gate instead."""
+    names = FEATURES_CTX if cfg.get("context_features", False) else FEATURES
+    drop = set(cfg.get("exclude_features", ()))
+    if "side" in drop or drop - set(names):
+        raise ValueError(f"exclude_features {sorted(drop)}: 'side' is required; others must be in {names}")
+    return tuple(n for n in names if n not in drop)
 
 
 def _model(cfg):
@@ -135,14 +142,14 @@ def take_mask(p, th, comm_r, cfg) -> np.ndarray:
     return np.asarray(p) >= th
 
 
-def frame(X) -> pd.DataFrame:
+def frame(X, names=None) -> pd.DataFrame:
     """Model input with feature names, for fit and predict alike (sklearn warns on a mismatch)."""
     X = np.asarray(X, dtype=np.float32)
-    return pd.DataFrame(X, columns=list(FEATURES_CTX[: X.shape[1]]))
+    return pd.DataFrame(X, columns=list(names if names is not None else FEATURES_CTX[: X.shape[1]]))
 
 
 def proba(model, X) -> np.ndarray:
-    return model.predict_proba(frame(X))[:, 1]
+    return model.predict_proba(frame(X, getattr(model, "feature_names_in_", None)))[:, 1]
 
 
 def fit_with_threshold(X, y, r, t0, t1, cfg) -> tuple[object | None, float | str, dict]:
@@ -151,7 +158,7 @@ def fit_with_threshold(X, y, r, t0, t1, cfg) -> tuple[object | None, float | str
     if cfg.get("threshold", "grid") == "breakeven":
         if len(np.unique(y)) < 2:
             return None, "breakeven", {"n_train": int(len(y)), "skipped": "one class only"}
-        return _model(cfg).fit(frame(X), y), "breakeven", {"n_train": int(len(y))}
+        return _model(cfg).fit(frame(X, feature_names(cfg)), y), "breakeven", {"n_train": int(len(y))}
     if cfg.get("threshold", "grid") != "grid":
         raise ValueError(f"threshold must be one of {THRESHOLDS}, not {cfg['threshold']!r}")
     emb = cfg["embargo_h"] * 3600
@@ -162,7 +169,7 @@ def fit_with_threshold(X, y, r, t0, t1, cfg) -> tuple[object | None, float | str
     info = {"n_train": int(len(y)), "n_fit": int(fit.sum()), "n_val": int(val.sum())}
     if len(np.unique(y[fit])) < 2 or len(np.unique(y)) < 2:
         return None, 0.5, {**info, "skipped": "one class only"}
-    p = proba(_model(cfg).fit(frame(X[fit]), y[fit]), X[val])
+    p = proba(_model(cfg).fit(frame(X[fit], feature_names(cfg)), y[fit]), X[val])
     lo, hi, step = cfg["p_grid"]
     best, th = -np.inf, None
     for c in np.arange(lo, hi + 1e-9, step):
@@ -172,7 +179,7 @@ def fit_with_threshold(X, y, r, t0, t1, cfg) -> tuple[object | None, float | str
     info.update(val_auc=auc(y[val], p), val_ev_r=None if th is None else float(best))
     if th is None:
         th, info["threshold_fallback"] = 0.5, True
-    return _model(cfg).fit(frame(X), y), th, info
+    return _model(cfg).fit(frame(X, feature_names(cfg)), y), th, info
 
 
 def fold_masks(t0, t1, tr0: int, te0: int, te1: int, embargo_s: int):

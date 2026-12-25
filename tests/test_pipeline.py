@@ -9,7 +9,7 @@ from backtest import load_config
 from export_onnx import PARITY_TOL, onnx_proba, to_onnx
 from monte_carlo import simulate, trades_per_year
 from msle.features import FEATURES
-from walk_forward import fit_with_threshold, fold_masks, proba, run
+from walk_forward import feature_names, fit_with_threshold, fold_masks, proba, run
 
 
 @pytest.fixture(scope="module")
@@ -45,7 +45,8 @@ def result(m1_path):
 
 def test_events_and_folds(result):
     ev, oos, folds, res, cfg = result
-    assert len(ev["t0"]) > 100 and ev["X"].shape[1] == len(FEATURES)
+    assert len(ev["t0"]) > 100 and ev["X"].shape[1] == len(FEATURES) - 1 == len(feature_names(cfg))
+    assert "spread_atr" not in feature_names(cfg)                      # excluded by default
     assert np.isfinite(ev["X"]).all() and set(np.unique(ev["y"])) <= {0, 1}
     assert len(folds) >= 3 and oos.height > 0
     assert (ev["t1"] > ev["t0"]).all()
@@ -74,7 +75,7 @@ def test_onnx_matches_lightgbm(result):
     ev, _, _, _, cfg = result
     model, th, info = fit_with_threshold(ev["X"], ev["y"], ev["r_net"], ev["t0"], ev["t1"], cfg)
     assert model is not None and cfg["p_grid"][0] <= th <= cfg["p_grid"][1] or info.get("threshold_fallback")
-    blob = to_onnx(model, len(FEATURES))
+    blob = to_onnx(model, ev["X"].shape[1])
     diff = np.abs(onnx_proba(blob, ev["X"]) - proba(model, ev["X"])).max()
     assert diff <= PARITY_TOL
 
@@ -90,7 +91,7 @@ def test_every_trigger_and_timeframe_builds_events(m1_path, trigger, tf):
     assert len(ev["t0"]) > 0 and np.isfinite(ev["X"]).all() and np.isfinite(ev["entry"]).all()
     assert (ev["t1"] > ev["t0"]).all()
     if trigger == "vwap_fade":                          # fades trade against a stretched close
-        assert (np.sign(ev["X"][:, FEATURES.index("vwap_z")]) == -ev["side"]).all()
+        assert (np.sign(ev["X"][:, feature_names(cfg).index("vwap_z")]) == -ev["side"]).all()
 
 
 def test_spread_override_sets_cost_and_feature(m1_path):
@@ -114,7 +115,8 @@ def test_logreg_and_breakeven_export_with_parity(m1_path, model):
     cfg = {**load_config(), "context_features": True, "model": model, "threshold": "breakeven"}
     cfg["lgbm"] = {**cfg["lgbm"], "n_estimators": 40, "min_child_samples": 20}
     ev = build_events(load_m1([m1_path]), cfg, load_session())
-    assert ev["X"].shape[1] == len(FEATURES_CTX) and np.isfinite(ev["X"]).all()
+    assert ev["X"].shape[1] == len(FEATURES_CTX) - 1 and np.isfinite(ev["X"]).all()
+    assert list(feature_names(cfg)) == [n for n in FEATURES_CTX if n != "spread_atr"]
     m, th, info = fit_with_threshold(ev["X"], ev["y"], ev["r_net"], ev["t0"], ev["t1"], cfg)
     assert th == "breakeven" and m is not None
     blob = to_onnx(m, ev["X"].shape[1])

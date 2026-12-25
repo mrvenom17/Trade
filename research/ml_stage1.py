@@ -42,7 +42,7 @@ ND = NormalDist()
 
 # ---- data ----------------------------------------------------------------------------------
 def events(m1, session):
-    cfg = to_cfg(SETUP, 0.25)
+    cfg = {**to_cfg(SETUP, 0.25), "exclude_features": []}             # the feature set this study ran with
     m1 = apply_spread_override(m1, cfg["spread_override"])     # regimes() / 1h bars read mid prices too
     ev = build_events(m1, cfg, session)
     a5 = ev["sl_d"] / cfg["sl_atr"]                                   # 5M ATR at the signal bar

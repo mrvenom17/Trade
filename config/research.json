@@ -29,6 +29,7 @@
   "model": "lightgbm",
   "threshold": "grid",
   "context_features": false,
+  "exclude_features": ["spread_atr"],
   "logreg": {"C": 1.0, "max_iter": 2000},
 
   "lgbm": {

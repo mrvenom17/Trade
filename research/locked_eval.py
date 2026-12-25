@@ -45,7 +45,8 @@ SETUP = {"trigger": "session_orb", "setup": ("5m", 60), "orb_minutes": 30, "tren
          "sltp": (2.0, 3.0)}
 SPREAD = 0.25
 TREND_EFF = (0.38, 0.82)
-LOGREG = {"model": "logreg", "threshold": "breakeven", "context_features": True, "logreg": {"C": 1.0, "max_iter": 2000},
+LOGREG = {"model": "logreg", "threshold": "breakeven", "context_features": True, "exclude_features": [],   # as locked
+          "logreg": {"C": 1.0, "max_iter": 2000},
           "train": "6mo", "test": "1mo", "embargo_h": 24}
 
 
