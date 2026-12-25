@@ -135,6 +135,21 @@ stalled Dukascopy feed is visible at once.
 - **New-trigger protocol:** screen on 2020–2024 only. 2025–2026 stay sealed as the holdout for new
   triggers (`runner_screen.py` refuses to load 2025+). Note that 2025 already shaped session_orb.
 
+### Intraday London/NY XAUUSD parked (2026-12-25)
+
+- **The evidence:** `runner_screen.py` found no breakeven trigger (14 configs, best +0.011R, t = 0.30).
+  `eda_xauusd_2020_2024.py` (read-only microstructure) shows why.
+- **Where gold's drift lived:** all of 2020–2024's +5,462 bps came from overnight (19:00→01:00 UTC,
+  across the 17:00 New York rollover; +2,334), Asia 01–07 UTC (+2,252) and weekends (+920). London
+  plus NY 07–19 UTC returned **−172 bps** over the five years.
+- **Every intraday anomaly sat below the ~1.7 bps round-trip cost:**
+  - autocorrelation of −0.001 to −0.035 (15m) and −0.06 to +0.04 (1h);
+  - range-break follow/fade of 1–3 bps gross;
+  - the pre-AM-fix 15 minutes at −0.98 bps (t = −4.1, 5 of 5 years).
+- **Capturing the drift** means holding across the rollover in a bull market: market direction, not
+  a microstructure edge. FundingPips Master also closes overnight positions without the Swing add-on.
+- **Next:** the same pipeline on EURUSD (2020–2024 only; 2025–2026 not downloaded), EDA before any trigger.
+
 ## Broker / prop-firm hosting
 
 Keep FundingPips accounts **off cloud VPS / datacenter IPs and VPNs**. Run them from a residential

@@ -13,6 +13,11 @@
 > locked 2020–2024 test (-0.073R, t = -2.00). The session_orb trigger is retired as well: it
 > loses after costs, and no meta-labeler of it passed the Monte Carlo gate. Stage B (the ONNX
 > meta-labeler) is paused until a rules-only Stage A trigger is at least breakeven net of costs.
+>
+> **Parked (2026-12-25): intraday London/NY XAUUSD.** In 2020–2024, all of gold's drift came in
+> overnight, Asia and weekend hours. London + NY returned −172 bps, and every intraday anomaly was
+> below the ~1.7 bps cost floor (README, "Intraday London/NY XAUUSD parked"). The pipeline moves
+> to EURUSD, starting with the same read-only EDA.
 
 ## Executive Summary
 
