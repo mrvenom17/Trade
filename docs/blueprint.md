@@ -16,8 +16,12 @@
 >
 > **Parked (2026-12-25): intraday London/NY XAUUSD.** In 2020–2024, all of gold's drift came in
 > overnight, Asia and weekend hours. London + NY returned −172 bps, and every intraday anomaly was
-> below the ~1.7 bps cost floor (README, "Intraday London/NY XAUUSD parked"). The pipeline moves
-> to EURUSD, starting with the same read-only EDA.
+> below the ~1.7 bps cost floor (README, "Intraday London/NY XAUUSD parked").
+>
+> **Closed (2026-12-26): intraday XAUUSD and EURUSD.** The 17 report-strategy rows and 12 ML
+> meta-labeling runs on 2020–2024 (`report_strategies_screen.py`) were indistinguishable from zero:
+> the best row had t = 0.85, and no run cleared the Monte Carlo gate (README, "Intraday XAUUSD and
+> EURUSD closed"). The next direction is undecided.
 
 ## Executive Summary
 

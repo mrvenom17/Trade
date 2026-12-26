@@ -158,6 +158,22 @@ stalled Dukascopy feed is visible at once.
   a microstructure edge. FundingPips Master also closes overnight positions without the Swing add-on.
 - **Next:** the same pipeline on EURUSD (2020–2024 only; 2025–2026 not downloaded), EDA before any trigger.
 
+### Intraday XAUUSD and EURUSD closed (2026-12-26)
+
+- **The evidence:** `report_strategies_screen.py` (rules only, 2020–2024) tested 17 rows from eight report
+  strategies: gold Asian drift, ORB + RSI, Asian break in the 4H trend, COMEX last 30 minutes; EURUSD
+  pre-ECB-fix short, London-fix W legs, month-end fix fade, Asian sweep + FVG. Each row was run at
+  FundingPips-style costs and at 1.5× cost, against a random-entry/random-direction control.
+- **Result:** four rows met the survivor rule, but the best had t = 0.85 (eur_asian_sweep_fvg 2.0R,
+  +0.067R). Its edge was shorts only, while EURUSD fell −799 bps over the period, so it is read as
+  bear-market beta. Of the rest, xau_asian_brk_4h was carried by 2020 and eur_monthend_fix had only
+  59 trades. The 12 ML runs (logreg L2-CV + Platt and lightgbm, 24/36-month windows) all had negative
+  Brier skill and AUC ≤ 0.50, none cleared the Monte Carlo gate, and taking every signal usually beat
+  the models.
+- **Decision:** intraday XAUUSD and EURUSD are closed. ML stays paused, 2025–2026 stay sealed, and the
+  sweep-FVG short slice is not pursued. The next direction (NAS100 intraday or 4H/daily swing on the
+  data on disk) is undecided.
+
 ## Broker / prop-firm hosting
 
 Keep FundingPips accounts **off cloud VPS / datacenter IPs and VPNs**. Run them from a residential
