@@ -22,6 +22,19 @@ trade per market per NY day, no target, no trailing, fixed stop or the exit time
   5 wti_sma_short      SMA4 = mean of the last 4 completed 15M closes including the bar just closed (standard SMA;
                        my call); first 15M close 03:00-08:00 ET below SMA4 - 0.20 ATR -> sell at the next open
                        (above SMA4 + 0.20 ATR first cancels); stop 0.5 ATR above the fill; exit 16:00 ET.
+  6 xau_ny_typ_mom     ref = cumulative mean of the typical price (H + L + C) / 3 of every completed 15M mid bar since
+                       the 18:00 ET reopen (prev eve), up to and including the bar just closed (empty bars skipped);
+                       first 15M close 08:00-10:30 ET (bars 08:00-10:15, closes 08:15-10:30, as #4 / #5) above
+                       ref + 0.70 ATR -> buy at the next open, below ref - 0.70 ATR -> sell; stop 0.5 ATR; exit 14:00.
+  7 usdjpy_lon_trend   ref = prior NY day close; trend up if ref > SMA10 of the 10 completed daily closes ending at
+    _mom               that close, else down; first 15M close 03:00-06:00 ET more than 0.50 ATR from ref: buy the
+                       next open if above and trend up, sell if below and trend down, a first move against the
+                       trend cancels the day; stop 0.5 ATR; exit 11:00 ET.
+  8 nas100_follow      signal = USDJPY mid change 07:00 -> 09:00 ET, each price the close of the last USDJPY M1 bar
+    _usdjpy            ending at or before that time (<= 5 min stale), so strictly before the NAS100 fill; above
+                       +0.25 USDJPY_ATR(14) -> buy NAS100 at the 09:00 bar ask, below -0.25 -> sell at the bid;
+                       stop 0.5 NAS100_ATR(14) (its own ATR); exit 14:00 ET; NYSE holidays / early closes skipped.
+                       Cross-asset days align on the NY day id; a day missing either side's ATR is skipped.
 
 Costs (FundingPips): XAUUSD 0.25 spread + $5/lot (100 oz); EURUSD 0.15 pip + $5/lot (100k); both bid-only history,
 so ask = bid + the spread. USATECHIDXUSD real bid/ask, $0; USDJPY real bid/ask + $5/lot (5e-5 x price per unit);
@@ -31,7 +44,7 @@ A time exit whose first bar after the exit time is > 15 min late (market closed)
 Per rule: trades, win, gross / net R, t, one-sided p, Benjamini-Hochberg q over the rules that ran, PF, continuous
 MDD, positive years, net R at 1.5x, total and without the 10 best trades, 10,000-path block-bootstrap Monte Carlo
 (MDD95, RoR at -8%, Sharpe p5, the promotion gate), a 500-draw random-direction control (same times, stop distance
-and exit), long/short split (#1, #2), a same-direction time-only benchmark over the same window (#3 buy 03:00,
+and exit), long/short split, a same-direction time-only benchmark over the same window (#3 buy 03:00,
 #4 sell 19:00 prev eve, #5 sell 03:00; same stop rule and exit, every eligible day) and the symbol's buy-and-hold.
 """
 import argparse
@@ -112,6 +125,33 @@ def closes(ts, c, t0, n, w) -> np.ndarray:
     return np.where(ok, c[np.maximum(j, 0)], np.nan)
 
 
+def bars(ts, m, t0, n, w) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """(days x n) mid high / low / close of the w-minute bars starting at t0 (NaN where a bar has no M1 data)."""
+    start = (t0[:, None] + np.arange(n) * w * 60).ravel()
+    i0, i1 = np.searchsorted(ts, start), np.searchsorted(ts, start + w * 60)
+    full = i1 > i0
+    idx = np.c_[i0, i1].ravel()                          # reduceat over [i0, i1); the [i1, next i0) slots are dropped
+    out = []
+    for x, f in ((m["h"], np.maximum), (m["l"], np.minimum)):
+        r = f.reduceat(np.r_[x, x[-1]], idx)[::2]        # padded: i1 may equal len(ts)
+        out.append(np.where(full, r, np.nan).reshape(len(t0), n))
+    out.append(np.where(full, m["c"][np.maximum(i1 - 1, 0)], np.nan).reshape(len(t0), n))
+    return tuple(out)
+
+
+def daily_trend(ts, m, n=10) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """(NY day ids, prior NY day close, SMA(n) of the n completed daily closes ending at that prior close)."""
+    c = pd.DataFrame({"d": trading_day_ids(ts), "c": m["c"]}).groupby("d")["c"].last()
+    return c.index.to_numpy(), c.shift(1).to_numpy(), c.rolling(n).mean().shift(1).to_numpy()
+
+
+def before(ts, c, t, tol=300) -> np.ndarray:
+    """Close of the last M1 bar ending at or before t (bar open + 60 s <= t), NaN if it ended > tol earlier."""
+    j = np.searchsorted(ts, t - 60, side="right") - 1
+    ok = (j >= 0) & (t - (ts[np.maximum(j, 0)] + 60) <= tol)
+    return np.where(ok, c[np.maximum(j, 0)], np.nan)
+
+
 def first_cross(c, up, lo) -> tuple[np.ndarray, np.ndarray]:
     """Per row: first column with c > up (+1) or c < lo (-1); (-1, 0) if none. up / lo broadcast to c."""
     hit_u, hit_l = c > up, c < lo
@@ -177,16 +217,96 @@ def breakout(a, days, atr, sym, bench=False):
     return market(a, j[d], np.full(len(d), side), stop[d], exit_t[d])
 
 
-RULES = {"XAUUSD": "1 xau_ny_mom", "USATECHIDXUSD": "2 nas100_open_mom", "USDJPY": "3 usdjpy_brk_long",
-         "EURUSD": "4 eurusd_fade_short", "LIGHTCMDUSD": "5 wti_sma_short"}
+def typ_mom(a, days, atr):
+    """Rule 6: XAUUSD close vs the session typical-price mean since the 18:00 ET reopen."""
+    m, ts = mids(a), a["ts"]
+    t0, k0 = et(days, 18, prev=True), et(days, 8)
+    h, l, c = bars(ts, m, t0, 66, 15)                   # 18:00 prev eve -> 10:30 ET
+    typ = (h + l + c) / 3
+    n = np.cumsum(np.isfinite(typ), 1)
+    ref = np.where(n > 0, np.cumsum(np.nan_to_num(typ), 1) / np.maximum(n, 1), np.nan)
+    cols = (k0 - t0)[:, None] // 900 + np.arange(10)    # watch bars 08:00-10:15 ET
+    rows = np.arange(len(days))[:, None]
+    cw, rw = c[rows, cols], ref[rows, cols]
+    k, s = first_cross(cw, rw + 0.7 * atr[:, None], rw - 0.7 * atr[:, None])
+    j = at(ts, k0 + (k + 1) * 900)
+    d = np.flatnonzero((k >= 0) & (j >= 0) & np.isfinite(atr))
+    return market(a, j[d], s[d], 0.5 * atr[d], et(days, 14)[d])
 
 
-def builder(sym, days, atr):
-    if sym == "XAUUSD":
+def lon_trend(a, days, atr, ref, sma):
+    """Rule 7: London-open move from the prior NY close, only with the daily SMA10 trend."""
+    ts = a["ts"]
+    t0 = et(days, 3)
+    c = closes(ts, mids(a)["c"], t0, 12, 15)            # bars 03:00-05:45, closes 03:15-06:00 ET
+    k, s = first_cross(c, (ref + 0.5 * atr)[:, None], (ref - 0.5 * atr)[:, None])
+    trend = np.where(ref > sma, 1, -1)
+    j = at(ts, t0 + (k + 1) * 900)
+    d = np.flatnonzero((k >= 0) & (s == trend) & (j >= 0) & np.isfinite(atr) & np.isfinite(sma))
+    return market(a, j[d], s[d], 0.5 * atr[d], et(days, 11)[d])
+
+
+def follow_jpy(a, days, atr, j, jdays, jatr):
+    """Rule 8: NAS100 at 09:00 ET in the direction of USDJPY's 07:00 -> 09:00 move (USDJPY prices end <= 09:00)."""
+    jc = mids(j)["c"]
+    t7, t9 = et(days, 7), et(days, 9)
+    move = before(j["ts"], jc, t9) - before(j["ts"], jc, t7)
+    ja = pd.Series(jatr, index=jdays).reindex(days).to_numpy()
+    side = np.where(move > 0.25 * ja, 1, np.where(move < -0.25 * ja, -1, 0))
+    k = at(a["ts"], t9)
+    d = np.flatnonzero((side != 0) & (k >= 0) & np.isfinite(atr))
+    return market(a, k[d], side[d], 0.5 * atr[d], et(days, 14)[d])
+
+
+# (symbol, rule, extra symbols the rule reads)
+RULES = [("XAUUSD", "1 xau_ny_mom", ()), ("USATECHIDXUSD", "2 nas100_open_mom", ()),
+         ("USDJPY", "3 usdjpy_brk_long", ()), ("EURUSD", "4 eurusd_fade_short", ()),
+         ("LIGHTCMDUSD", "5 wti_sma_short", ()), ("XAUUSD", "6 xau_ny_typ_mom", ()),
+         ("USDJPY", "7 usdjpy_lon_trend_mom", ()), ("USATECHIDXUSD", "8 nas100_follow_usdjpy", ("USDJPY",))]
+BENCH = {"3", "4", "5"}
+
+
+def rule(name) -> tuple:
+    return next(r for r in RULES if r[1] == name or r[1].split()[1] == name or r[1].split()[0] == name)
+
+
+def builder(name, days, atr, data):
+    """build(a, bench) -> trades of rule `name` on price arrays a (a may be the cost-widened copy; mids unchanged)."""
+    sym, rid = rule(name)[0], name.split()[0]
+    if rid == "1":
         return lambda a, bench=False: momentum(a, days, atr, et(days, 20, prev=True), et(days, 2), et(days, 12))
-    if sym == "USATECHIDXUSD":
+    if rid == "2":
         return lambda a, bench=False: momentum(a, days, atr, et(days, 9), et(days, 10), et(days, 15, 30))
-    return lambda a, bench=False: breakout(a, days, atr, sym, bench)
+    if rid in BENCH:
+        return lambda a, bench=False: breakout(a, days, atr, sym, bench)
+    if rid == "6":
+        return lambda a, bench=False: typ_mom(a, days, atr)
+    if rid == "7":
+        a0 = data[sym]
+        td, ref, sma = daily_trend(a0["ts"], mids(a0))
+        al = lambda x: pd.Series(x, index=td).reindex(days).to_numpy()
+        return lambda a, bench=False: lon_trend(a, days, atr, al(ref), al(sma))
+    j = data["USDJPY"]
+    jd, ja = daily_atr(j["ts"], mids(j))
+    return lambda a, bench=False: follow_jpy(a, days, atr, j, jd, ja)
+
+
+def days_atr(sym, a):
+    """NY days in YEARS (NAS100: NYSE holidays and early closes out) with their ATR(14)."""
+    days, atr = daily_atr(a["ts"], mids(a))
+    keep = np.array([morning(d).year in YEARS for d in days])
+    if sym == "USATECHIDXUSD":
+        hol, early = nyse_closed(2020, 2024)
+        keep &= np.array([morning(d) not in hol | early for d in days])
+    return days[keep], atr[keep]
+
+
+def comm_fn(sym, a):
+    def comm(tr, k=1.0):
+        if sym == "USDJPY":
+            return k * COMM_JPY * a["bid_o"][np.minimum(np.searchsorted(a["ts"], tr["t"]), len(a["ts"]) - 1)]
+        return np.full(len(tr["t"]), k * COMM[sym])
+    return comm
 
 
 def drop_closed(tr, a, comm):
@@ -219,15 +339,49 @@ def evaluate(name, tr, a, comm, L, promo, rng, draws) -> dict:
     return row
 
 
-def stream(sym, a=None) -> dict:
-    """Base-cost resolved trades of a market's rule (as in the screen), with its NY day ids."""
-    a = a or load(sym)
-    days, atr = daily_atr(a["ts"], mids(a))
-    keep = np.array([morning(d).year in YEARS for d in days])
-    tr, _ = drop_closed(builder(sym, days[keep], atr[keep])(a), a, lambda t: np.full(len(t["t"]), COMM[sym]))
-    res = sk.run(tr, a, COMM[sym])
+def stream(name, data) -> dict:
+    """Base-cost resolved trades of a rule (as in the screen), with its NY day ids."""
+    sym = rule(name)[0]
+    a = data[sym]
+    days, atr = days_atr(sym, a)
+    comm = comm_fn(sym, a)
+    tr, _ = drop_closed(builder(rule(name)[1], days, atr, data)(a), a, comm)
+    res = sk.run(tr, a, comm(tr))
     res["day"] = trading_day_ids(res["t_in"])
+    res["sym"] = sym
     return res
+
+
+USD_SIGN = {"XAUUSD": -1, "EURUSD": -1, "USDJPY": 1}       # +1: a long position is long USD
+
+
+def pair(lx, x, ly, y):
+    """Daily R correlation and same-time overlap of two rules' trades."""
+    days = np.union1d(x["day"], y["day"])
+    rx, ry = (pd.Series(s["r"], index=s["day"]).groupby(level=0).sum().reindex(days, fill_value=0.0).to_numpy()
+              for s in (x, y))
+    both = np.intersect1d(x["day"], y["day"])
+    print(f"\n{lx} vs {ly}: daily R correlation over the {len(days)} days with a trade in either: "
+          f"{np.corrcoef(rx, ry)[0, 1]:+.3f}; both traded on {len(both)} days")
+    if not len(both):
+        return
+    pick = lambda s, k: pd.Series(s[k], index=s["day"]).loc[both].to_numpy()
+    bx, by = pick(x, "r"), pick(y, "r")
+    ov = np.maximum(pick(x, "t_in"), pick(y, "t_in")) < np.minimum(pick(x, "t_out"), pick(y, "t_out"))
+    hours = (np.minimum(pick(x, "t_out"), pick(y, "t_out")) - np.maximum(pick(x, "t_in"), pick(y, "t_in")))[ov] / 3600
+    if x["sym"] == y["sym"]:
+        same, lab = pick(x, "side") == pick(y, "side"), ("same direction (stacked)", "opposite direction (hedged)")
+    else:
+        same = pick(x, "side") * USD_SIGN[x["sym"]] == pick(y, "side") * USD_SIGN[y["sym"]]
+        lab = ("same USD side (stacked)", "opposite USD side (offsetting)")
+    print(f"  open at the same time on {ov.sum()} days (mean overlap {hours.mean() if ov.any() else 0:.1f} h); "
+          f"same side on {(ov & same).sum()} of them")
+    for name, m in (("all both-days", np.ones(len(both), bool)), ("overlapping", ov), (f"overlap, {lab[0]}", ov & same),
+                    (f"overlap, {lab[1]}", ov & ~same)):
+        if m.sum() > 2:
+            print(f"  {name:42s} n {m.sum():3d}  corr {np.corrcoef(bx[m], by[m])[0, 1]:+.3f}  mean R {lx} {bx[m].mean():+.3f}"
+                  f"  {ly} {by[m].mean():+.3f}  sum {(bx[m] + by[m]).mean():+.3f}  both lost "
+                  f"{((bx[m] < 0) & (by[m] < 0)).mean():.0%}  worst day sum {(bx[m] + by[m]).min():+.2f}R")
 
 
 def combine(streams, risk) -> dict:
@@ -261,35 +415,19 @@ def combine(streams, risk) -> dict:
 
 
 def portfolio(promo):
-    """Read-only: #1 xau_ny_mom + #4 eurusd_fade_short, 2020-2024, rules unchanged."""
-    xa, ea = load("XAUUSD"), load("EURUSD")
-    x, e = stream("XAUUSD", xa), stream("EURUSD", ea)
-    print(f"#1 xau_ny_mom {len(x['r'])} trades, #4 eurusd_fade_short {len(e['r'])} trades (base cost)")
-    days = np.union1d(x["day"], e["day"])
-    rx, re_ = (pd.Series(s["r"], index=s["day"]).groupby(level=0).sum().reindex(days, fill_value=0.0).to_numpy()
-               for s in (x, e))
-    print(f"daily R correlation, all {len(days)} days with a trade in either: {np.corrcoef(rx, re_)[0, 1]:+.3f}")
-    both = np.intersect1d(x["day"], e["day"])
-    bx = pd.Series(x["r"], index=x["day"]).loc[both].to_numpy()
-    be = pd.Series(e["r"], index=e["day"]).loc[both].to_numpy()
-    sx = pd.Series(x["side"], index=x["day"]).loc[both].to_numpy()
-    xi = {d: (a_, b_) for d, a_, b_ in zip(x["day"], x["t_in"], x["t_out"])}
-    ei = {d: (a_, b_) for d, a_, b_ in zip(e["day"], e["t_in"], e["t_out"])}
-    ov = np.array([max(xi[d][0], ei[d][0]) < min(xi[d][1], ei[d][1]) for d in both])
-    # USD exposure: XAU long = short USD; EUR short = long USD. Same USD sign <=> XAU short with the EUR short.
-    same = sx < 0
-    print(f"days both traded: {len(both)}; positions open at the same time on {ov.sum()}")
-    for lab, m in (("all both-days", np.ones(len(both), bool)), ("overlapping", ov),
-                   ("overlap, same USD side (XAU short + EUR short = 2x long USD)", ov & same),
-                   ("overlap, opposite USD side (XAU long + EUR short, offsetting)", ov & ~same)):
-        if m.sum() > 2:
-            c = np.corrcoef(bx[m], be[m])[0, 1]
-            print(f"  {lab:64s} n {m.sum():3d}  corr {c:+.3f}  mean R #1 {bx[m].mean():+.3f}  #4 {be[m].mean():+.3f}  "
-                  f"sum {(bx[m] + be[m]).mean():+.3f}  both lost {((bx[m] < 0) & (be[m] < 0)).mean():.0%}  "
-                  f"worst day sum {(bx[m] + be[m]).min():+.2f}R")
+    """Read-only: #1 xau_ny_mom + #4 eurusd_fade_short (+ #6 xau_ny_typ_mom), 2020-2024, rules unchanged."""
+    data = {s: load(s) for s in ("XAUUSD", "EURUSD")}
+    ea = data["EURUSD"]
+    x, e, g = (stream(n, data) for n in ("1", "4", "6"))
+    print(f"#1 xau_ny_mom {len(x['r'])} trades, #4 eurusd_fade_short {len(e['r'])}, #6 xau_ny_typ_mom {len(g['r'])} "
+          f"(base cost)")
+    pair("#1", x, "#4", e)
+    pair("#1", x, "#6", g)
+    pair("#4", e, "#6", g)
     rows = []
-    for risk in (0.0025, 0.0030, 0.0035, 0.0050):
-        for lab, ss in (("#1 alone", [x]), ("#4 alone", [e]), ("#1 + #4", [x, e])):
+    for risk in (0.0020, 0.0025, 0.0030):
+        for lab, ss in (("#1 alone", [x]), ("#4 alone", [e]), ("#6 alone", [g]), ("#1 + #4", [x, e]),
+                        ("#1 + #6", [x, g]), ("#1 + #4 + #6", [x, e, g])):
             c = combine(ss, risk)
             mc = simulate(c["rets"], trades_per_year(c["t"]), promo["mc_iterations"], promo["block_len"],
                           promo["ruin_pct"], promo["mc_seed"])
@@ -309,9 +447,8 @@ def portfolio(promo):
     for all_in in (0.65, 1.0, 1.5, 2.0, 2.5):
         sp = (all_in - 0.5) * 1e-4
         b = {**ea, **{f"ask_{k}": ea[f"bid_{k}"] + sp for k in "ohlc"}}
-        days, atr = daily_atr(b["ts"], mids(b))
-        keep = np.array([morning(d).year in YEARS for d in days])
-        tr, _ = drop_closed(builder("EURUSD", days[keep], atr[keep])(b), b, lambda t: np.full(len(t["t"]), 0.5e-4))
+        days, atr = days_atr("EURUSD", b)
+        tr, _ = drop_closed(builder("4 eurusd_fade_short", days, atr, data)(b), b, lambda t: np.full(len(t["t"]), 0.5e-4))
         r = sk.run(tr, b, 0.5e-4)["r"]
         print(f"  all-in {all_in:.2f} pip: {len(r)} trades  net {r.mean():+.3f}R  t {r.mean() / (r.std(ddof=1) / np.sqrt(len(r))):+.2f}")
     OUT.mkdir(parents=True, exist_ok=True)
@@ -321,39 +458,32 @@ def portfolio(promo):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--controls", type=int, default=500)
-    ap.add_argument("--portfolio", action="store_true", help="read-only #1 + #4 correlation / portfolio diagnostic")
+    ap.add_argument("--portfolio", action="store_true",
+                    help="read-only #1 + #4 (+ #6) correlation / overlap / portfolio diagnostic")
     args = ap.parse_args()
     if args.portfolio:
         return portfolio(load_config()["promotion"])
     L = dataclasses.replace(load_risk(), overall_loss_pct=100.0)
     promo = load_config()["promotion"]
     rng = np.random.default_rng(7)
-    rows, waiting = [], []
-    for sym, name in RULES.items():
-        a = load(sym)
-        if "missing" in a:
-            waiting.append(f"{sym} ({name}): missing {', '.join(a['missing'])}")
+    rows, waiting, data = [], [], {}
+    for sym, name, extra in RULES:
+        for s_ in (sym, *extra):
+            if s_ not in data:
+                data[s_] = load(s_)
+        if missing := [f for s_ in (sym, *extra) for f in data[s_].get("missing", [])]:
+            waiting.append(f"{' + '.join((sym, *extra))} ({name}): missing {', '.join(missing)}")
             continue
-        m = mids(a)
-        days, atr = daily_atr(a["ts"], m)
-        keep = np.array([morning(d).year in YEARS for d in days])
-        if sym == "USATECHIDXUSD":
-            hol, early = nyse_closed(2020, 2024)
-            keep &= np.array([morning(d) not in hol | early for d in days])
-        days, atr = days[keep], atr[keep]
-        build = builder(sym, days, atr)
-
-        def comm(tr, k=1.0, sym=sym, a=a):
-            if sym == "USDJPY":
-                return k * COMM_JPY * a["bid_o"][np.minimum(np.searchsorted(a["ts"], tr["t"]), len(a["ts"]) - 1)]
-            return np.full(len(tr["t"]), k * COMM[sym])
-
+        a = data[sym]
+        days, atr = days_atr(sym, a)
+        build = builder(name, days, atr, data)
+        comm = comm_fn(sym, a)
         mult, unit = UNIT[sym]
         bh = (a["bid_o"][-1] / a["ask_o"][0] - 1) * 100
-        print(f"{sym}: {len(a['ts']):,} M1 bars; {len(days)} NY days; median ATR(14) "
+        print(f"{name} on {sym}: {len(a['ts']):,} M1 bars; {len(days)} NY days; median ATR(14) "
               f"{np.nanmedian(atr) * mult:.2f} {unit}; buy-and-hold {bh:+.1f}%", flush=True)
-        variants = [(name, False)] + ([(f"  bench: same-direction time-only", True)] if sym in
-                                      ("USDJPY", "EURUSD", "LIGHTCMDUSD") else [])
+        variants = [(name, False)] + ([(f"  bench: same-direction time-only", True)]
+                                      if name.split()[0] in BENCH else [])
         for label, bench in variants:
             tr, n_late = drop_closed(build(a, bench), a, comm)
             row = evaluate(label, tr, a, comm, L, promo, rng, args.controls)
@@ -372,7 +502,7 @@ def main():
     df.loc[fam, "q_BH"] = sk.bh_q(df.loc[fam, "p"])
     pd.set_option("display.width", 320, "display.max_columns", 50, "display.float_format", "{:.3f}".format,
                   "display.max_colwidth", 80)
-    print(f"\n== Five-market ATR rules, 2020-2024 (q_BH over the {int(fam.sum())} rules that ran) ==")
+    print(f"\n== Five-market ATR rules, 2020-2024 (q_BH over the {int(fam.sum())} of {len(RULES)} rules that ran) ==")
     main_cols = ["symbol", "rule", "trades", "win", "gross_R", "net_R", "t", "p", "q_BH", "pf", "mdd_pct", "pos_yrs",
                  "net_R 1.5x", "total_pct", "excl_top10_pct", "mdd95", "ror", "sharpe_p5", "ctrl_R", "p_ctrl",
                  "stop_hit", "avg_stop", "unit", "dropped_closed"]

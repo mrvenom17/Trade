@@ -215,6 +215,30 @@ Five locked intraday rules, one per market, on a daily ATR(14) built from 17:00 
 - **Still waiting for data:** #2 NAS100, #3 USDJPY and #5 WTI (`LIGHTCMDUSD`, now in `dukascopy_ingest.py`).
   Each runs automatically once its full BID+ASK 2020–2024 Parquet files exist.
 
+**Rules #6–#8 (added 2026-12-26).** Same shared rules: 15M bars, 0.5 ATR stop, no target, one trade per rule per day.
+#7 `usdjpy_lon_trend_mom` and #8 `nas100_follow_usdjpy` (a cross-asset rule: the USDJPY signal comes from bars
+that have closed by 09:00, and the stop uses NAS100's own ATR) are unit-tested and wait for USDJPY and
+USATECHIDXUSD BID+ASK. #6 `xau_ny_typ_mom` has run:
+
+| rule | trades | net R | t | q (3 of 8) | PF | positive years | net R at 1.5× cost | random-direction p | MDD95 |
+|---|---|---|---|---|---|---|---|---|---|
+| #6 `xau_ny_typ_mom` | 207 | +0.146 | 2.16 | 0.016 | 1.48 | 4 of 5 | +0.136 | 0.008 | 6.4% |
+
+- **Fragile:** it returns +16.0% in total, but only **+1.3% without its 10 best trades**. 2020 alone
+  averaged +0.374R per trade.
+- **Shorts carry it:** shorts make +0.254R (t 2.44), longs +0.029R (t 0.34). That matches #1, and #6 was
+  defined on the same XAU data, so it is not independent evidence.
+- **It overlaps #1:**
+  - Daily R correlation is +0.31.
+  - Positions were open at the same time on 64 days, always in the **same direction** (stacked risk).
+  - On those days the correlation is **+0.80**.
+- **Portfolio at 0.25% risk:** #1 + #4 + #6 passes (Sharpe 1.55, MDD95 5.27%, Sharpe p5 1.08), against
+  #1 + #4 at Sharpe 1.44 and MDD95 5.05%. Most of the gain sits on #1's days. Both books fail at 0.30%.
+- **News exposure:** entries come between 08:15 and 10:30 ET, across the 08:30 and 10:00 US data releases, and
+  the 14:00 ET exit lands on FOMC announcements. That conflicts with news-window trading restrictions on
+  FundingPips Master (funded) accounts.
+- **Not promoted.** The dashboard keeps #1 + #4 as the default book; #6 is listed but switched off.
+
 ## Broker / prop-firm hosting
 
 Keep FundingPips accounts **off cloud VPS / datacenter IPs and VPNs**. Run them from a residential

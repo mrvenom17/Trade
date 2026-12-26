@@ -29,7 +29,7 @@ ROOT = CONFIG_DIR.parent
 HISTORY = ROOT / "data" / "config_history"
 AUDIT = ROOT / "data" / "config_audit.jsonl"
 STRATEGY_NAMES = ("xau_ny_mom", "nas100_open_mom", "usdjpy_brk_long", "eurusd_fade_short", "wti_sma_short",
-                  "noise_area")
+                  "xau_ny_typ_mom", "usdjpy_lon_trend_mom", "nas100_follow_usdjpy", "noise_area")
 
 
 class Strict(BaseModel):

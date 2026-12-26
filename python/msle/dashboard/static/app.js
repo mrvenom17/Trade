@@ -54,8 +54,12 @@ function table(cols, rows) {
 const RULES = [
   { id: "xau_ny_mom", short: "#1 XAU Mom", symbol: "XAUUSD" }, { id: "nas100_open_mom", short: "#2 NAS100", symbol: "USATECHIDXUSD" },
   { id: "usdjpy_brk_long", short: "#3 JPY Brk", symbol: "USDJPY" }, { id: "eurusd_fade_short", short: "#4 EUR Fade", symbol: "EURUSD" },
-  { id: "wti_sma_short", short: "#5 WTI SMA", symbol: "LIGHTCMDUSD" }];
+  { id: "wti_sma_short", short: "#5 WTI SMA", symbol: "LIGHTCMDUSD" }, { id: "xau_ny_typ_mom", short: "#6 XAU Typ", symbol: "XAUUSD" },
+  { id: "usdjpy_lon_trend_mom", short: "#7 JPY Trend", symbol: "USDJPY" },
+  { id: "nas100_follow_usdjpy", short: "#8 NAS←JPY", symbol: "USATECHIDXUSD + USDJPY" }];
 const isBench = (s) => s.key.includes("bench");
+const DEFAULT_ON = ["xau_ny_mom", "eurusd_fade_short"];                  // the #1 + #4 book; newer READY rules start off
+const defaultOn = (s) => DEFAULT_ON.some((id) => s.key.endsWith(id));
 function shortLabel(s) {
   const r = RULES.find((x) => s.key.includes(x.id));
   if (r) return isBench(s) ? `${r.short.split(" ").slice(0, 2).join(" ")} Bench` : r.short;
@@ -148,7 +152,7 @@ function stratRow(s, checked) {
 async function loadStrategies() {
   S.strategies = await api("/api/strategies");
   const main = S.strategies.filter((s) => !isBench(s)), bench = S.strategies.filter(isBench);
-  $("#strategy-list").replaceChildren(...(main.length ? main.map((s) => stratRow(s, true))
+  $("#strategy-list").replaceChildren(...(main.length ? main.map((s) => stratRow(s, defaultOn(s)))
     : [h("p", { class: "muted" }, "No trade artifacts yet: run a screen (e.g. research/five_market_atr_screen.py).")]));
   $("#bench-list").replaceChildren(...bench.map((s) => stratRow(s, false)));
   $("#bench-drawer").hidden = !bench.length;
