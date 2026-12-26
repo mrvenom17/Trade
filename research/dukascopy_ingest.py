@@ -5,7 +5,7 @@
     python research/dukascopy_ingest.py --bid-only --from 2020-01-01 --to 2024-12-31
     python research/dukascopy_ingest.py --symbol EURUSD --bid-only --from 2020-01-01 --to 2024-12-31
 
-Symbols (SYMBOLS): XAUUSD, EURUSD, USDJPY, USATECHIDXUSD (Nasdaq 100 CFD). Each has an explicit .bi5
+Symbols (SYMBOLS): XAUUSD, EURUSD, USDJPY, USATECHIDXUSD (Nasdaq 100 CFD), LIGHTCMDUSD (WTI CFD). Each has an explicit .bi5
 integer price divisor and a plausible price range; every decoded day is checked against the range, so
 a wrong divisor (a factor of 10 off) stops the run at the first file instead of writing bad prices.
 Output: research/data/<symbol>_m1_<year>.parquet (e.g. eurusd_m1_2020.parquet) with
@@ -41,6 +41,8 @@ SYMBOLS = {                        # .bi5 integer price divisor, plausible price
     "EURUSD": (1e5, (0.80, 1.50)),
     "USDJPY": (1e3, (80.0, 200.0)),
     "USATECHIDXUSD": (1e3, (5000.0, 40000.0)),   # divisor 1e3 as for Dukascopy indices; the range check verifies it
+    "LIGHTCMDUSD": (1e3, (1.0, 200.0)),          # WTI CFD, USD/bbl (contract 100 bbl); rolled, never negative:
+                                                 # 2020-01-15 57.35-58.34, 2020-04-21 low 6.495 (checked)
 }
 SCALE = {s: v[0] for s, v in SYMBOLS.items()}
 CANDLE = np.dtype([("t", ">i4"), ("o", ">i4"), ("c", ">i4"), ("l", ">i4"), ("h", ">i4"), ("v", ">f4")])

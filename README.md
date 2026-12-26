@@ -191,6 +191,23 @@ stalled Dukascopy feed is visible at once.
   `usdjpy_gotobi_screen.py`, sharing `screen_kit.py` (a real bid/ask resolver plus Benjamini-Hochberg q
   values and the random-direction control). Both need full BID+ASK downloads.
 
+### Five-market ATR rules (2026-12-26, `five_market_atr_screen.py`)
+
+Five locked intraday rules, one per market, on a daily ATR(14) built from 17:00 NY days. No tuning, no ML,
+2020–2024 only (2025–2026 sealed). Two have run so far:
+
+| rule | trades | net R | t | q (2 rules) | positive years | net R at 1.5× cost | random-direction p | MDD95 |
+|---|---|---|---|---|---|---|---|---|
+| #1 `xau_ny_mom` | 451 | +0.113 | 2.19 | 0.015 | 4 of 5 | +0.092 | 0.002 | 9.2% |
+| #4 `eurusd_fade_short` | 293 | +0.157 | 2.48 | 0.014 | 5 of 5 | +0.149 | 0.002 | 7.4% |
+
+- Without its 10 best trades, each rule still returns +7–8%.
+- **#1:** shorts carry it (+0.175R, against +0.060R for longs).
+- **#4:** its same-direction time-only benchmark (sell 19:00 ET every day) makes only +0.027R.
+- **Both fail the Monte Carlo gate at 0.5% risk** (MDD95 above 6%). Neither is promoted.
+- **Still waiting for data:** #2 NAS100, #3 USDJPY and #5 WTI (`LIGHTCMDUSD`, now in `dukascopy_ingest.py`).
+  Each runs automatically once its full BID+ASK 2020–2024 Parquet files exist.
+
 ## Broker / prop-firm hosting
 
 Keep FundingPips accounts **off cloud VPS / datacenter IPs and VPNs**. Run them from a residential

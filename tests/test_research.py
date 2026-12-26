@@ -55,7 +55,7 @@ def test_bid_only_bars_are_marked_and_refused_without_a_spread_override():
 
 def test_symbol_divisors_and_price_range_check():
     from dukascopy_ingest import SCALE, SYMBOLS, check_prices
-    assert SCALE == {"XAUUSD": 1e3, "EURUSD": 1e5, "USDJPY": 1e3, "USATECHIDXUSD": 1e3}
+    assert SCALE == {"XAUUSD": 1e3, "EURUSD": 1e5, "USDJPY": 1e3, "USATECHIDXUSD": 1e3, "LIGHTCMDUSD": 1e3}
     eur = candles([(0, 112345, 112400, 112300, 112380, 1.5)])       # 1.12345 at the EURUSD divisor
     df = merge_day(eur, None, date(2021, 3, 1), SCALE["EURUSD"])
     assert df["bid_o"][0] == pytest.approx(1.12345) and check_prices(df, "EURUSD", date(2021, 3, 1)) is df
