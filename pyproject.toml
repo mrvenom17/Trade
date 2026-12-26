@@ -13,6 +13,8 @@ dependencies = [
 research = ["polars>=1.0", "pandas>=2.0", "lightgbm>=4.3", "scikit-learn>=1.4", "onnxmltools>=1.12",
             "skl2onnx>=1.16", "onnx>=1.16"]   # macOS: brew install libomp
 dev = ["pytest>=8"]
+dashboard = ["fastapi>=0.115", "uvicorn[standard]>=0.30", "pydantic>=2.7",
+             "httpx2>=2.18"]  # httpx2: FastAPI's TestClient (tests/test_dashboard.py); research extras for the data views
 
 [tool.setuptools.packages.find]
 where = ["python"]

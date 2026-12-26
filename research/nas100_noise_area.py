@@ -26,6 +26,7 @@ import numpy as np
 import pandas as pd
 import polars as pl
 
+import screen_kit as sk
 from backtest import DATA, load_config, load_m1, max_drawdown_pct, profit_factor, simulate_account
 from monte_carlo import gate, simulate, trades_per_year
 from msle.config import load_risk
@@ -185,6 +186,13 @@ def main():
         tr = trades(positions(levels(gm, p), p))
         tr = tr[np.isfinite(lv["vol"][tr[:, 0]])]
         f = trade_frame(gm, gb, ga, lv, tr)
+        px_r, _ = pnl(f, "real")
+        px_g, _ = pnl(f, "gross")
+        sk.export_trades(sk.slug("nas100_noise_area", name), f"noise area {name} (1R = daily std, no fixed stop)",
+                         "USATECHIDXUSD", "nas100_noise_area", t_in=f["t_in"], t_out=f["t_out"], side=f["s"],
+                         entry=np.where(f["s"] > 0, f["ai"], f["bi"]), stop=np.full(len(f["s"]), np.nan),
+                         exit=np.where(f["s"] > 0, f["bo"], f["ao"]), r=px_r / f["R"], r_gross=px_g / f["R"], cost_r=(px_g - px_r) / f["R"],
+                         R=f["R"], why=np.zeros(len(f["s"])))
         for sizing in ("fixed 0.5%", "vol target"):
             rows.append(summary(name, sizing, f, L, promo, rng))
     ok = np.flatnonzero(np.isfinite(lv["vol"]))

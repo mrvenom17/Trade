@@ -32,7 +32,8 @@ from .news import NewsCalendar, load_news
 from .risk_gatekeeper import RiskGatekeeper
 
 FORWARD = {"fill", "closed", "lock", "kill", "kill_reset", "daily_lock_reset", "reconcile", "exec_error", "day_reset",
-           "engine_error"}
+           "engine_error", "pause", "resume"}
+OPERATOR = "operator"      # journal event kind the dashboard writes for a running engine: {"action": kill|pause|resume}
 ALERT_STATES = {State.KILLED, State.LOCKED_DD, State.FLATTENING}
 HEARTBEAT_S = 5.0
 
@@ -182,14 +183,47 @@ class Engine:
     def _forward(self):
         self._row, evs = self.j.tail(self._row)
         for e in evs:
-            if e["kind"] in FORWARD:
+            if e["kind"] == OPERATOR:
+                self._operator(e)
+            elif e["kind"] in FORWARD:
                 self.outbox.append(_fmt(e))
+
+    def _operator(self, e: dict):
+        """Local dashboard commands (msle.dashboard). Kill and pause only: resets stay in msle.cli."""
+        now = datetime.now(UTC)
+        why = f"dashboard: {e.get('reason') or 'no reason given'}"
+        if e.get("action") == "kill":
+            self.gk.kill(why, now)
+        elif e.get("action") == "pause":
+            self.gk.pause(why, now)
+        elif e.get("action") == "resume":
+            self.gk.pause(None, now)
+        self._forward()
+
+    def snapshot(self) -> dict:
+        """What the dashboard shows: account, floors, positions, last tick (saved with the heartbeat)."""
+        gk, a = self.gk, self.b.account_info()
+        snap = {"state": str(gk.state), "strategy": self.strategy.name, "symbol": gk.L.symbol,
+                "equity": a.equity, "balance": a.balance, "baseline": gk.baseline, "initial_balance": gk.L.initial_balance,
+                "daily_floor": gk.daily_floor if gk.baseline is not None else None, "overall_floor": gk.overall_floor,
+                "consec": gk.consec, "max_consec": gk.L.max_consecutive_losses,
+                "positions": [{"ticket": p.ticket, "side": "BUY" if p.type == 0 else "SELL", "volume": p.volume,
+                               "price_open": p.price_open, "sl": p.sl, "tp": p.tp, "profit": p.profit}
+                              for p in self.b.positions_get(symbol=gk.L.symbol) or ()]}
+        if self.last_tick:
+            snap["tick"] = {"ts": self.last_tick.ts.isoformat(), "bid": self.last_tick.bid, "ask": self.last_tick.ask}
+        return snap
 
     def _heartbeat(self, force=False):
         w = self.wall()
         if force or w - self._beat >= HEARTBEAT_S:
             self._beat = w
-            self.j.save_state({"engine_heartbeat": w, "engine_pid": os.getpid()})
+            st = {"engine_heartbeat": w, "engine_pid": os.getpid(), "engine_broker": type(self.b).__name__}
+            try:
+                st["engine_snapshot"] = self.snapshot()
+            except Exception as e:                              # a heartbeat never fails on the snapshot
+                st["engine_snapshot"] = {"error": f"{type(e).__name__}: {e}"}
+            self.j.save_state(st)
 
     async def run(self, stop: asyncio.Event, poll_s: float = 0.25, clock=lambda: datetime.now(UTC), market=None):
         """Loop step() every poll_s until `stop` is set. `market(now)` (mock only) moves the price first."""

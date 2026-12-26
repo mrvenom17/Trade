@@ -127,6 +127,7 @@ def main():
     for name, tr, family in rows:
         comm = COMM * a["bid_o"][np.minimum(np.searchsorted(a["ts"], tr["t"]), len(a["ts"]) - 1)]
         res = sk.run(tr, a, comm)
+        sk.export_res(sk.slug("usdjpy_gotobi", name), name, "USDJPY", "usdjpy_gotobi_screen", tr, a, comm)
         cm = comm[res["ok"]]
         row = {"row": name, "family": family, **sk.metrics(res, L, YEARS)}
         if row["trades"] >= 3:

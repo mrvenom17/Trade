@@ -11,3 +11,5 @@ data/*.sqlite*
 research/data/
 research/out/
 models/challenger.*
+data/config_history/
+data/config_audit.jsonl

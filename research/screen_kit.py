@@ -7,7 +7,9 @@ better / worse open. Stop and target are absolute prices (NaN = none); stops are
 target from the next bar, stop first inside one bar, gaps fill at the open. Deadline exit at the open of the
 first M1 bar at/after the deadline. Longs exit on the bid, shorts on the ask.
 """
+import json
 from datetime import UTC, datetime
+from pathlib import Path
 
 import numpy as np
 import polars as pl
@@ -136,7 +138,8 @@ def run(tr, a, comm=0.0) -> dict:
     R = np.where(np.isfinite(tr["r_unit"][ok]), tr["r_unit"][ok], np.abs(e[ok] - tr["stop"][ok]))
     c = np.broadcast_to(np.asarray(comm, dtype=np.float64), ok.shape)[ok]
     return {"ok": ok, "r": (x[ok] - e[ok]) * s / R - c / R, "bps": ((x[ok] - e[ok]) * s - c) / e[ok] * 1e4,
-            "R": R, "comm_r": c / R, "t_in": t_in[ok], "t_out": t_out[ok], "side": s, "why": why[ok], "e": e[ok]}
+            "R": R, "comm_r": c / R, "t_in": t_in[ok], "t_out": t_out[ok], "side": s, "why": why[ok], "e": e[ok],
+            "x": x[ok], "stop": tr["stop"][ok]}
 
 
 def bh_q(p) -> np.ndarray:
@@ -188,3 +191,45 @@ def random_direction(res, tr, a, comm, rng, draws=500) -> tuple[float, float]:
     pick = rng.integers(0, 2, size=(draws, good.sum()))
     cm = np.where(pick == 0, both[0, good], both[1, good]).mean(1)
     return float(cm.mean()), float((cm >= res["r"].mean()).mean())
+
+
+TRADES_DIR = Path(__file__).resolve().parent / "out" / "trades"
+
+
+def slug(*parts) -> str:
+    import re                                                   # noqa: PLC0415
+    return "__".join(re.sub(r"[^a-z0-9]+", "_", str(p).lower()).strip("_") for p in parts)
+
+
+def export_trades(key, label, symbol, source, *, t_in, t_out, side, entry, stop, exit, r, r_gross, cost_r, R, why,
+                  out=None) -> Path:
+    """Trade-level artifact for the dashboard: <key>.csv (one row per trade) + <key>.json (what it is).
+    stop: absolute price (NaN = none); r: net R; r_gross: the same trade on mid prices (its path can differ: a
+    stop the bid/ask touches may not be touched by mid); cost_r: the round-trip cost in R (one spread at entry +
+    commission), for cost stress as r - (k - 1) * cost_r; R: 1R in price; why 0 time 1 stop 2 target."""
+    import pandas as pd                                         # noqa: PLC0415
+    out = Path(out or TRADES_DIR)
+    t_in = np.asarray(t_in, dtype=np.int64)
+    assert len(t_in) == 0 or t_in.max() < int(datetime(2025, 1, 1, tzinfo=UTC).timestamp()), "2025+ must stay sealed"
+    out.mkdir(parents=True, exist_ok=True)
+    df = pd.DataFrame({"t_in": t_in, "t_out": np.asarray(t_out, dtype=np.int64), "side": np.asarray(side, dtype=np.int64),
+                       "entry": entry, "stop": np.where(np.isfinite(stop), stop, np.nan), "exit": exit, "r": r,
+                       "r_gross": r_gross, "cost_r": cost_r, "R": R, "why": np.asarray(why, dtype=np.int64)})
+    df.to_csv(out / f"{key}.csv", index=False)
+    meta = {"key": key, "label": label, "symbol": symbol, "source": source, "trades": len(df),
+            "net_R": float(np.mean(r)) if len(df) else None, "generated": datetime.now(UTC).isoformat(timespec="seconds")}
+    (out / f"{key}.json").write_text(json.dumps(meta, indent=1))
+    return out / f"{key}.csv"
+
+
+def export_res(key, label, symbol, source, tr, a, comm=0.0, out=None) -> Path:
+    """export_trades for a screen_kit trade spec: net on a, gross on mid prices (same trades)."""
+    res, g = run(tr, a, comm), run(tr, mid_only(a))
+    both = res["ok"] & g["ok"]
+    keep, keep_g = both[res["ok"]], both[g["ok"]]
+    pick = {k: v[keep] for k, v in res.items() if k != "ok"}
+    j = np.searchsorted(a["ts"], pick["t_in"])
+    cost_r = (a["ask_o"][j] - a["bid_o"][j]) / pick["R"] + pick["comm_r"]
+    return export_trades(key, label, symbol, source, t_in=pick["t_in"], t_out=pick["t_out"], side=pick["side"],
+                         entry=pick["e"], stop=pick["stop"], exit=pick["x"], r=pick["r"], r_gross=g["r"][keep_g],
+                         cost_r=cost_r, R=pick["R"], why=pick["why"], out=out)

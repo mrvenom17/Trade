@@ -35,6 +35,7 @@ class RiskGatekeeper:
         self.consec: int = p.get("consec", 0)
         self.daily_lock: str | None = p.get("daily_lock")  # == self.day while locked
         self.kill_reason: str | None = p.get("kill_reason")
+        self.paused: str | None = p.get("paused")        # operator pause: no new entries, positions kept
         self.tickets: set[int] = set(p.get("tickets", []))
         self._saved: dict = {}
 
@@ -67,6 +68,13 @@ class RiskGatekeeper:
             self.kill_reason = reason
             self.j.log(now, "kill", reason=reason)
         self.supervise(now)
+
+    def pause(self, reason: str | None, now: datetime):
+        """Operator pause (reason) or resume (None): refuses new entries only; open positions keep their SL/TP."""
+        if reason != self.paused:
+            self.paused = reason
+            self.j.log(now, "pause" if reason else "resume", reason=reason)
+            self._save()
 
     def reset_kill(self, now: datetime):
         """Manual only, never automatic. (Phase 3 exposes it as a CLI flag with the engine stopped.)"""
@@ -136,6 +144,8 @@ class RiskGatekeeper:
         # 1 state
         if self.kill_reason:
             return rej("state", f"killed: {self.kill_reason}")
+        if self.paused:
+            return rej("state", f"new entries paused: {self.paused}")
         if self.state != State.ARMED:
             return rej("state", f"engine is {self.state}")
         if (now - it.ts).total_seconds() > L.max_intent_age_s:
@@ -223,7 +233,7 @@ class RiskGatekeeper:
 
     def _save(self):
         st = {"day": self.day, "baseline": self.baseline, "consec": self.consec, "daily_lock": self.daily_lock,
-              "kill_reason": self.kill_reason, "tickets": sorted(self.tickets)}
+              "kill_reason": self.kill_reason, "tickets": sorted(self.tickets), "paused": self.paused}
         if st != self._saved:
             self.j.save_state(st)
             self._saved = st

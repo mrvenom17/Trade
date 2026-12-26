@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MSLE Mission Control</title>
+<link rel="icon" href="data:,">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="/static/style.css">
+<script src="https://unpkg.com/lightweight-charts@5.4.0/dist/lightweight-charts.standalone.production.js"></script>
+<script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script>
+</head>
+<body>
+<header>
+  <div class="brand"><span class="logo"></span>MSLE <span>Mission Control</span></div>
+  <nav id="nav">
+    <button data-tab="lab" class="active">Research Lab</button>
+    <button data-tab="mc">Monte Carlo &amp; Risk</button>
+    <button data-tab="live">Live Engine</button>
+    <button data-tab="data">Data &amp; Downloads</button>
+    <span class="nav-ink" id="nav-ink"></span>
+  </nav>
+  <div class="hdr-right">
+    <span class="clock"><small>ET</small><span id="clock-et" class="mono">--:--:--</span></span>
+    <span class="clock"><small>IST</small><span id="clock-ist" class="mono">--:--:--</span></span>
+    <span id="session-pill" class="pill session">—</span>
+    <span id="engine-pill" class="pill status STOPPED"><i class="dot"></i><b>…</b></span>
+  </div>
+</header>
+<div id="toast"></div>
+
+<main>
+<!-- 1 LAB ----------------------------------------------------------------------------------------->
+<section id="tab-lab" class="tab active">
+  <div class="grid lab">
+    <aside class="card side">
+      <h2>Strategies <small>2020–2024 · sealed after</small></h2>
+      <div id="strategy-list"></div>
+      <details id="bench-drawer" class="drawer">
+        <summary>Benchmarks <small id="bench-count"></small></summary>
+        <div id="bench-list"></div>
+      </details>
+      <div id="waiting-list"></div>
+      <h3>Fixed risk per trade</h3>
+      <div class="row slider"><input id="risk" type="range" min="0.10" max="0.50" step="0.05" value="0.25"><b id="risk-val" class="mono">0.25%</b></div>
+      <h3>Cost stress</h3>
+      <div class="seg wide" id="cost-seg">
+        <button data-cost="1" class="active">1.0×</button><button data-cost="1.5">1.5×</button><button data-cost="custom">custom</button>
+      </div>
+      <div class="row" id="cost-custom-row" hidden><input id="cost-custom" type="number" min="0" max="5" step="0.1" value="2.0"><span class="muted">× modelled cost</span></div>
+      <h3>Window</h3>
+      <div class="row dates"><input id="win-start" type="date" min="2020-01-01" max="2024-12-31" value="2020-01-01">
+        <input id="win-end" type="date" min="2020-01-01" max="2024-12-31" value="2024-12-31"></div>
+      <button id="run" class="primary"><span>Run Portfolio Analysis</span></button>
+      <div class="indet" id="run-progress"><i></i></div>
+      <div id="job-status" class="muted small mono"></div>
+      <p class="muted small note">Cost stress reprices each trade as r − (k−1)·cost_r (one spread + commission). Wider spreads
+        also move stop triggers, so the screens' own 1.5× rows are exact; this is the quick view.</p>
+    </aside>
+    <div class="stack">
+      <div id="stats" class="kpis"></div>
+      <div class="card"><h2>Equity &amp; underwater <small>fixed fractional · overlapping positions · booked at exit</small></h2><div id="equity-chart" class="chart tall"></div></div>
+      <div class="grid two">
+        <div class="card"><h2>Monthly return %</h2><div id="heatmap" class="plot"></div></div>
+        <div class="card"><h2>Spread-stress curve <small>net R / trade vs cost multiple</small></h2><div id="stress" class="plot"></div></div>
+      </div>
+      <div class="grid two">
+        <div class="card"><h2>Net R by year</h2><div id="years" class="plot"></div></div>
+        <div class="card"><h2>Long / short split</h2><div id="split" class="table-x"></div></div>
+      </div>
+      <div class="card">
+        <h2>Trade chart inspector <select id="trade-strategy"></select>
+          <span class="seg" id="tf-seg"><button data-tf="5" class="active">M5</button><button data-tf="15">M15</button></span></h2>
+        <div class="filters" id="trade-filters">
+          <button data-f="all" class="active">All</button><button data-f="wins">Wins</button><button data-f="stops">Stops</button>
+          <button data-f="top">Top 5 R</button><button data-f="worst">Worst 5 R</button><span id="filter-count" class="muted small"></span>
+        </div>
+        <div class="grid inspector">
+          <div class="table-wrap"><table id="trade-table"><thead><tr><th>#</th><th>entry (ET)</th><th>side</th><th class="num">R</th><th>exit</th></tr></thead><tbody></tbody></table></div>
+          <div class="inspect">
+            <div id="ribbon" class="ribbon"></div>
+            <div id="candle-chart" class="chart tall"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 2 MONTE CARLO --------------------------------------------------------------------------------->
+<section id="tab-mc" class="tab">
+  <div class="grid lab">
+    <aside class="card side">
+      <h2>Per-strategy risk <small>% per trade · 0.10–0.50</small></h2>
+      <div id="weights"></div>
+      <button id="resim" class="primary"><span>Re-simulate (10,000 paths)</span></button>
+      <div class="indet" id="resim-progress"><i></i></div>
+      <div id="mc-status" class="muted small mono"></div>
+      <div id="mc-stats" class="kpis narrow"></div>
+    </aside>
+    <div class="stack">
+      <div class="card"><h2>Equity quantile bands <small id="fan-sub">circular block bootstrap of the per-trade returns</small></h2><div id="fan" class="plot tall"></div></div>
+      <div class="grid two">
+        <div class="card"><h2>Max drawdown distribution</h2><div id="mdd-hist" class="plot"></div></div>
+        <div class="card"><h2>Annualised Sharpe distribution</h2><div id="sharpe-hist" class="plot"></div></div>
+      </div>
+      <div class="grid two">
+        <div class="card"><h2>Daily-R correlation</h2><div id="corr" class="plot"></div></div>
+        <div class="card"><h2>Overlapping positions <small>share on the same USD side</small></h2><div id="usd" class="plot"></div></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 3 LIVE ---------------------------------------------------------------------------------------->
+<section id="tab-live" class="tab">
+  <div class="grid three">
+    <div class="stack">
+      <div class="card">
+        <h2>Engine</h2>
+        <div class="engine-head"><span id="live-status" class="big">…</span><span id="hb" class="pill mono"></span></div>
+        <dl id="live-meta" class="kv"></dl>
+      </div>
+      <div class="card">
+        <h2>Loss limits <small>FundingPips</small></h2>
+        <div id="limit-bars"></div>
+      </div>
+      <div class="card">
+        <h2>Risk-gate locks</h2>
+        <dl id="locks" class="kv"></dl>
+      </div>
+    </div>
+    <div class="stack">
+      <div class="card">
+        <h2>Open positions</h2>
+        <div id="positions" class="table-x"></div>
+      </div>
+      <div class="card">
+        <h2>Controls</h2>
+        <div class="controls">
+          <button id="btn-pause">Pause new entries</button>
+          <button id="btn-resume">Resume entries</button>
+          <button id="btn-kill" class="danger">Kill / flatten</button>
+          <button id="btn-reset-kill">Reset kill</button>
+          <button id="btn-reset-lock">Reset daily lock</button>
+        </div>
+        <p class="muted small">Kill and pause reach a running engine through the journal; resets run exactly
+          <code>python -m msle.cli reset-*</code> and are refused while the heartbeat is fresh.</p>
+      </div>
+      <div class="card">
+        <h2>Backend log <small>journal, newest first</small></h2>
+        <div id="log" class="log"></div>
+      </div>
+    </div>
+    <div class="stack">
+      <div class="card">
+        <h2>News blackout <small>config/news_blackout.json</small></h2>
+        <div id="news-alert"></div>
+        <div id="news-events"></div>
+        <details class="drawer">
+          <summary>Edit raw JSON</summary>
+          <textarea id="news-json" spellcheck="false"></textarea>
+          <button id="save-news">Validate &amp; save news file</button>
+        </details>
+      </div>
+      <div class="card">
+        <h2>Config <small>validated · atomic · audited · applies at engine restart</small></h2>
+        <h3>Risk limits</h3>
+        <div class="form" id="risk-form">
+          <label>risk per trade % <input name="risk_per_trade_pct" type="number" step="0.05" min="0.05" max="1"></label>
+          <label>max spread (points) <input name="max_spread_points" type="number" step="1" min="1" max="500"></label>
+          <label>spread × median cap <input name="spread_median_mult" type="number" step="0.1" min="1" max="5"></label>
+          <button id="save-risk">Save risk limits</button>
+        </div>
+        <h3>Active strategies</h3>
+        <div id="strat-toggles" class="form"></div>
+        <button id="save-strats">Save strategies</button>
+        <details class="drawer">
+          <summary>Change history</summary>
+          <div id="audit" class="log"></div>
+        </details>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 4 DATA ---------------------------------------------------------------------------------------->
+<section id="tab-data" class="tab">
+  <div id="data-strip" class="kpis"></div>
+  <div class="card"><h2>Downloads <small>research/data/ingest_*.log</small><span class="refresh" id="refresh"><i></i><span class="mono"></span></span></h2><div id="ingest" class="table-x"></div></div>
+  <div class="grid data">
+    <div class="card"><h2>Raw cache <small>.bi5 files per symbol</small></h2><div id="raw" class="table-x"></div></div>
+    <div class="card"><h2>M1 Parquet inventory</h2><div id="inventory" class="table-x"></div></div>
+  </div>
+</section>
+</main>
+<script src="/static/app.js"></script>
+</body>
+</html>

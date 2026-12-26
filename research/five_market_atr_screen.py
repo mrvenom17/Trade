@@ -357,6 +357,9 @@ def main():
         for label, bench in variants:
             tr, n_late = drop_closed(build(a, bench), a, comm)
             row = evaluate(label, tr, a, comm, L, promo, rng, args.controls)
+            sk.export_res(sk.slug("five_market", sym, name if not bench else f"{name} bench time-only"),
+                          f"{name} (bench: same-direction time-only)" if bench else name, sym,
+                          "five_market_atr_screen", tr, a, comm(tr))
             row.update(symbol=sym, family=not bench, dropped_closed=n_late, bh_pct=bh,
                        avg_stop=row.get("avg_stop", np.nan) * mult, unit=unit)
             if row["trades"] >= 3:

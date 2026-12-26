@@ -169,6 +169,7 @@ def main():
     for name, tr in build_rows(g, open_ts):
         res = sk.run(tr, a)
         row = {"row": name, **sk.metrics(res, L, YEARS)}
+        sk.export_res(sk.slug("nas100_ib_ivb", name), name, "USATECHIDXUSD", "nas100_ib_ivb_screen", tr, a)
         if row["trades"] >= 3:
             row["gross_R"] = sk.run(tr, gross)["r"].mean()
             row["net_R 1.5x"] = sk.run(tr, wide)["r"].mean()

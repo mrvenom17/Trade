@@ -1,0 +1,621 @@
+"use strict";
+// MSLE Mission Control front end: plain JS, Lightweight Charts v5 (addSeries / createSeriesMarkers), Plotly.
+const LWC = window.LightweightCharts;
+const $ = (s) => document.querySelector(s);
+const $$ = (s) => [...document.querySelectorAll(s)];
+const isNum = (x) => x !== null && x !== undefined && x !== "" && !Number.isNaN(Number(x));
+const fmt = (x, d = 2) => isNum(x) ? Number(x).toFixed(d) : "—";
+const pct = (x, d = 2) => isNum(x) ? `${Number(x).toFixed(d)}%` : "—";
+const REDUCED = matchMedia("(prefers-reduced-motion: reduce)").matches;
+const tz = (zone) => new Intl.DateTimeFormat("en-GB", { timeZone: zone, hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
+const ET_CLOCK = tz("America/New_York"), IST_CLOCK = tz("Asia/Kolkata");
+const etParts = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", weekday: "short", hour: "2-digit", minute: "2-digit", hour12: false });
+const etFmt = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false });
+const et = (t) => etFmt.format(new Date(t * 1000)).replace(",", "");
+const C = { good: "#10b981", bad: "#ef4444", warn: "#f59e0b", text: "#e2e8f0", muted: "#8b97ab", line: "rgba(148,163,184,0.12)" };
+const SERIES = ["#6d8cff", "#10b981", "#f59e0b", "#ef4444", "#a78bfa", "#22d3ee"];
+const PCFG = { displayModeBar: false, responsive: true };
+function layout(extra = {}) {
+  const ax = { gridcolor: C.line, zerolinecolor: "rgba(148,163,184,0.25)", automargin: true, tickfont: { family: "JetBrains Mono", size: 10 } };
+  return { paper_bgcolor: "rgba(0,0,0,0)", plot_bgcolor: "rgba(0,0,0,0)", font: { family: "Inter", color: C.text, size: 11 },
+    margin: { l: 56, r: 18, t: 34, b: 48 }, legend: { orientation: "h", x: 0, y: 1.02, yanchor: "bottom", font: { size: 11 } },
+    hoverlabel: { bgcolor: "#101622", bordercolor: "#334155", font: { family: "JetBrains Mono", size: 11 } },
+    transition: REDUCED ? undefined : { duration: 350, easing: "cubic-in-out" },
+    ...extra, xaxis: { ...ax, ...(extra.xaxis || {}) }, yaxis: { ...ax, ...(extra.yaxis || {}) } };
+}
+function h(tag, attrs = {}, ...kids) {           // DOM builder: text is always textContent, never HTML
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "class") el.className = v; else if (k === "style") el.style.cssText = v;
+    else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (v !== false && v !== null && v !== undefined) el.setAttribute(k, v === true ? "" : v);
+  }
+  for (const c of kids.flat()) if (c !== null && c !== undefined && c !== false) el.append(c.nodeType ? c : document.createTextNode(String(c)));
+  return el;
+}
+function toast(msg, kind = "") {
+  const el = h("div", { class: kind }, msg);
+  $("#toast").append(el);
+  setTimeout(() => { el.classList.add("out"); setTimeout(() => el.remove(), 260); }, kind === "err" ? 9000 : 4500);
+}
+async function api(path, opts = {}) {
+  const r = await fetch(path, { headers: { "Content-Type": "application/json" }, ...opts, body: opts.body ? JSON.stringify(opts.body) : undefined });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(typeof j.detail === "string" ? j.detail : JSON.stringify(j.detail || j));
+  return j;
+}
+// cols: [header, cell(row), "num" | "txt"?]
+function table(cols, rows) {
+  return h("table", {}, h("thead", {}, h("tr", {}, cols.map((c) => h("th", { class: c[2] || "" }, c[0])))),
+    h("tbody", {}, rows.map((r) => h("tr", {}, cols.map((c) => h("td", { class: c[2] || "" }, c[1](r) ?? "—"))))));
+}
+
+// ---- strategy names ------------------------------------------------------------------------------------
+const RULES = [
+  { id: "xau_ny_mom", short: "#1 XAU Mom", symbol: "XAUUSD" }, { id: "nas100_open_mom", short: "#2 NAS100", symbol: "USATECHIDXUSD" },
+  { id: "usdjpy_brk_long", short: "#3 JPY Brk", symbol: "USDJPY" }, { id: "eurusd_fade_short", short: "#4 EUR Fade", symbol: "EURUSD" },
+  { id: "wti_sma_short", short: "#5 WTI SMA", symbol: "LIGHTCMDUSD" }];
+const isBench = (s) => s.key.includes("bench");
+function shortLabel(s) {
+  const r = RULES.find((x) => s.key.includes(x.id));
+  if (r) return isBench(s) ? `${r.short.split(" ").slice(0, 2).join(" ")} Bench` : r.short;
+  const pre = { nas100_noise_area: "NA", nas100_ib_ivb: "IB", usdjpy_gotobi: "Goto" }[(s.source || "").replace("_screen", "")] || s.symbol.slice(0, 3);
+  const words = s.label.replace(/\(.*?\)/g, "").replace(/,/g, "").split(/\s+/).filter(Boolean);
+  return `${pre} ${words.slice(0, 4).join(" ")}`.slice(0, 22);
+}
+
+// ---- animated numbers -------------------------------------------------------------------------------------
+function roll(el, to, render) {
+  const from = Number(el.dataset.v ?? to);
+  el.dataset.v = to;
+  if (REDUCED || !isNum(to) || !isNum(from) || from === to) { el.textContent = render(to); return; }
+  const t0 = performance.now(), dur = 420;
+  const step = (now) => {
+    const k = Math.min(1, (now - t0) / dur), e = 1 - Math.pow(1 - k, 3);
+    el.textContent = render(from + (to - from) * e);
+    if (k < 1) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+// specs: [{label, value, render, health, gate}]
+function kpis(container, specs) {
+  const box = $(container);
+  if (box.children.length !== specs.length) box.replaceChildren(...specs.map(() => h("div", { class: "stat" }, h("b", {}, "—"), h("span", {}, ""))));
+  specs.forEach((s, i) => {
+    const card = box.children[i];
+    card.className = `stat ${s.health || "neutral"}${s.gate ? " gate" : ""}`;
+    card.querySelector("span").textContent = s.label;
+    const b = card.querySelector("b");
+    if (typeof s.value === "string" || !isNum(s.value)) { b.textContent = typeof s.value === "string" ? s.value : "—"; delete b.dataset.v; }
+    else roll(b, Number(s.value), s.render);
+  });
+}
+const health = (v, good, warn, higherIsBetter = true) => !isNum(v) ? "neutral"
+  : higherIsBetter ? (v >= good ? "good" : v >= warn ? "warn" : "bad") : (v <= good ? "good" : v <= warn ? "warn" : "bad");
+
+// ---- header: tabs, clocks, session ------------------------------------------------------------------------
+function moveInk() {
+  const b = $("nav button.active"), ink = $("#nav-ink");
+  ink.style.width = `${b.offsetWidth - 20}px`;
+  ink.style.transform = `translateX(${b.offsetLeft + 10}px)`;
+}
+$$("nav button").forEach((b) => b.addEventListener("click", () => {
+  $$("nav button").forEach((x) => x.classList.toggle("active", x === b));
+  $$(".tab").forEach((t) => t.classList.toggle("active", t.id === `tab-${b.dataset.tab}`));
+  moveInk();
+  requestAnimationFrame(() => window.dispatchEvent(new Event("resize")));
+  if (b.dataset.tab === "data") loadIngest();
+  if (b.dataset.tab === "live") loadConfig();
+  if (b.dataset.tab === "mc" && S.result) renderMC();
+}));
+window.addEventListener("resize", moveInk);
+document.fonts?.ready.then(moveInk);
+function session(now = new Date()) {
+  const p = Object.fromEntries(etParts.formatToParts(now).map((x) => [x.type, x.value]));
+  const m = (Number(p.hour) % 24) * 60 + Number(p.minute), d = p.weekday;
+  if (d === "Sat" || (d === "Fri" && m >= 17 * 60) || (d === "Sun" && m < 17 * 60)) return ["CLOSED", "WEEKEND / CLOSED"];
+  if (m >= 17 * 60 || m < 3 * 60) return ["ASIA", "ASIA"];
+  if (m < 9 * 60 + 30) return ["LONDON", "LONDON"];
+  return ["NY", "NY OPEN"];
+}
+function countdown(s) {
+  if (s <= 0) return "now";
+  const d = Math.floor(s / 86400), hh = Math.floor((s % 86400) / 3600), mm = Math.floor((s % 3600) / 60), ss = Math.floor(s % 60);
+  const p2 = (x) => String(x).padStart(2, "0");
+  return d ? `${d}d ${hh}h ${p2(mm)}m` : `${p2(hh)}:${p2(mm)}:${p2(ss)}`;
+}
+function tick() {
+  const now = new Date();
+  $("#clock-et").textContent = ET_CLOCK.format(now);
+  $("#clock-ist").textContent = IST_CLOCK.format(now);
+  const [cls, label] = session(now);
+  $("#session-pill").className = `pill session ${cls}`;
+  $("#session-pill").textContent = label;
+  $$("[data-until]").forEach((el) => { const s = (Number(el.dataset.until) - now.getTime()) / 1000; el.textContent = countdown(s); el.classList.toggle("soon", s < 3600); });
+}
+setInterval(tick, 1000);
+tick();
+
+// ---- 1 lab -------------------------------------------------------------------------------------------------
+const S = { strategies: [], trades: {}, result: null, tf: 5, sel: null, filter: "all", key: null };
+function stratRow(s, checked) {
+  const bench = isBench(s);
+  return h("label", { class: "strat", title: `${s.key}\n${s.label}` },
+    h("input", { type: "checkbox", class: "switch", value: s.key, checked }),
+    h("div", {}, h("div", { class: "name" }, shortLabel(s), h("span", { class: `tag ${bench ? "bench" : "ready"}` }, bench ? "BENCH" : "READY")),
+      h("small", {}, `${s.symbol} · ${s.trades} trades · ${fmt(s.net_R, 3)}R`)));
+}
+async function loadStrategies() {
+  S.strategies = await api("/api/strategies");
+  const main = S.strategies.filter((s) => !isBench(s)), bench = S.strategies.filter(isBench);
+  $("#strategy-list").replaceChildren(...(main.length ? main.map((s) => stratRow(s, true))
+    : [h("p", { class: "muted" }, "No trade artifacts yet: run a screen (e.g. research/five_market_atr_screen.py).")]));
+  $("#bench-list").replaceChildren(...bench.map((s) => stratRow(s, false)));
+  $("#bench-drawer").hidden = !bench.length;
+  $("#bench-count").textContent = bench.length ? `${bench.length} · off by default` : "";
+  const waiting = RULES.filter((r) => !S.strategies.some((s) => s.key.includes(r.id)));
+  $("#waiting-list").replaceChildren(...(waiting.length ? [h("h3", {}, "Waiting for data"), ...waiting.map((r) => h("div", { class: "strat waiting" },
+    h("input", { type: "checkbox", class: "switch", disabled: true }),
+    h("div", {}, h("div", { class: "name" }, r.short, h("span", { class: "tag waiting" }, "WAITING DATA")), h("small", {}, `${r.symbol} · needs BID+ASK 2020–24`))))] : []));
+  renderWeights(true);
+  fillInspectorSelect();
+}
+const chosen = () => $$("#tab-lab .strat input.switch:checked").map((x) => x.value);
+function setRiskFill() { const r = $("#risk"); r.style.setProperty("--p", `${((r.value - r.min) / (r.max - r.min)) * 100}%`); }
+$("#risk").addEventListener("input", (e) => { $("#risk-val").textContent = `${Number(e.target.value).toFixed(2)}%`; setRiskFill(); renderWeights(true); });
+setRiskFill();
+$("#tab-lab").addEventListener("change", (e) => { if (e.target.classList.contains("switch")) { renderWeights(); fillInspectorSelect(); } });
+let COST = "1";
+$$("#cost-seg button").forEach((b) => b.addEventListener("click", () => {
+  $$("#cost-seg button").forEach((x) => x.classList.toggle("active", x === b));
+  COST = b.dataset.cost;
+  $("#cost-custom-row").hidden = COST !== "custom";
+}));
+const costMult = () => COST === "custom" ? Number($("#cost-custom").value) : Number(COST);
+async function getTrades(key) {
+  if (!S.trades[key]) S.trades[key] = await api(`/api/trades/${encodeURIComponent(key)}`);
+  return S.trades[key];
+}
+function busy(on, btn, bar) {
+  btn.disabled = on; btn.classList.toggle("busy", on); $(bar).classList.toggle("on", on);
+  $("#stats").classList.toggle("skeleton", on); $("#mc-stats").classList.toggle("skeleton", on);
+}
+async function runPortfolio(risk, statusEl, btn, bar) {
+  if (!Object.keys(risk).length) return toast("Pick at least one strategy.", "err");
+  busy(true, btn, bar);
+  const t0 = performance.now(), secs = () => ((performance.now() - t0) / 1000).toFixed(1);
+  statusEl.textContent = "queued…";
+  try {
+    const { job } = await api("/api/portfolio", { method: "POST", body: { risk, cost_mult: costMult(),
+      start: $("#win-start").value || null, end: $("#win-end").value || null, mc_iters: 10000 } });
+    for (;;) {
+      await new Promise((r) => setTimeout(r, 300));
+      const j = await api(`/api/jobs/${job}`);
+      statusEl.textContent = `job ${job} · ${j.status} · ${secs()} s`;
+      if (j.status === "error") throw new Error(j.error);
+      if (j.status === "done") { if (j.result.error) throw new Error(j.result.error); S.result = j.result; break; }
+    }
+    busy(false, btn, bar);
+    await renderResult();
+    const mc = S.result.mc || {};
+    statusEl.textContent = `done in ${secs()} s · ${S.result.trades} trades · cost ${S.result.cost_mult}×`;
+    toast(`Portfolio ready · ${S.result.trades} trades · Sharpe ${fmt(S.result.sharpe)} · MDD95 ${pct(mc.mdd95)} · ${gatePass() ? "PASS" : "FAIL"}`, "ok");
+  } catch (e) { statusEl.textContent = ""; toast(e.message, "err"); }
+  finally { busy(false, btn, bar); }
+}
+$("#run").addEventListener("click", () => {
+  const r = Number($("#risk").value);
+  runPortfolio(Object.fromEntries(chosen().map((k) => [k, r])), $("#job-status"), $("#run"), "#run-progress");
+});
+const gatePass = () => { const R = S.result, mc = R?.mc || {}; return !!R && mc.mdd95 <= 6 && mc.ror <= 0.05 && mc.sharpe_p5 > 0 && R.trades >= 100; };
+const labelOf = (key) => { const s = S.strategies.find((x) => x.key === key); return s ? shortLabel(s) : key; };
+
+function lwcOpts() {
+  return { autoSize: true, layout: { background: { color: "transparent" }, textColor: C.muted, fontFamily: "JetBrains Mono", fontSize: 11,
+    panes: { separatorColor: "rgba(148,163,184,0.12)", separatorHoverColor: "rgba(99,102,241,0.3)" }, attributionLogo: false },
+    grid: { vertLines: { color: "rgba(148,163,184,0.06)" }, horzLines: { color: "rgba(148,163,184,0.06)" } },
+    crosshair: { horzLine: { labelBackgroundColor: "#334155" }, vertLine: { labelBackgroundColor: "#334155" } },
+    rightPriceScale: { borderColor: C.line, minimumWidth: 78 },
+    timeScale: { borderColor: C.line, timeVisible: true, rightOffset: 6, tickMarkFormatter: (t, type) => {
+      const s = et(t);                                       // "YYYY-MM-DD HH:MM" in ET
+      return type === 0 ? s.slice(0, 4) : type === 1 ? s.slice(0, 7) : type === 2 ? s.slice(5, 10) : s.slice(11, 16);
+    } },
+    localization: { timeFormatter: (t) => `${et(t)} ET` } };
+}
+let EQ = null;
+function equityChart() {
+  if (EQ) return EQ;
+  const chart = LWC.createChart($("#equity-chart"), lwcOpts());
+  const line = chart.addSeries(LWC.AreaSeries, { lineColor: "#6d8cff", topColor: "rgba(109,140,255,0.28)", bottomColor: "rgba(109,140,255,0.0)",
+    lineWidth: 2, priceFormat: { type: "price", precision: 3, minMove: 0.001 } }, 0);
+  const uw = chart.addSeries(LWC.AreaSeries, { lineColor: "#ef4444", topColor: "rgba(239,68,68,0.04)", bottomColor: "rgba(239,68,68,0.42)",
+    lineWidth: 1, lastValueVisible: false, priceLineVisible: false,    // near-0 drawdown box would cover the 0.00% tick
+    priceFormat: { type: "custom", minMove: 0.01, formatter: (v) => `${v.toFixed(2)}%` } }, 1);
+  line.priceScale().applyOptions({ scaleMargins: { top: 0.12, bottom: 0.06 } });
+  uw.priceScale().applyOptions({ scaleMargins: { top: 0.2, bottom: 0.14 } });
+  chart.timeScale().applyOptions({ rightOffset: 20 });            // ~1.3 px/bar: room for the last date label
+  chart.panes()[1]?.setHeight(110);
+  EQ = { chart, line, uw };
+  return EQ;
+}
+async function renderResult() {
+  const R = S.result, mc = R.mc || {};
+  kpis("#stats", [
+    { label: "trades / yr", value: R.trades_per_year, render: (v) => fmt(v, 1) },
+    { label: "total return", value: R.total_pct, render: (v) => pct(v, 1), health: R.total_pct > 0 ? "good" : "bad" },
+    { label: "annual Sharpe", value: R.sharpe, render: (v) => fmt(v), health: health(R.sharpe, 1, 0) },
+    { label: "continuous MDD", value: R.mdd_pct, render: (v) => pct(v), health: health(R.mdd_pct, 6, 8, false) },
+    { label: "worst day · vs 4%", value: R.worst_day_pct, render: (v) => pct(v), health: health(-R.worst_day_pct, 2, 4, false) },
+    { label: "MC MDD95 · gate 6%", value: mc.mdd95, render: (v) => pct(v), health: health(mc.mdd95, 5.5, 6, false) },
+    { label: "risk of ruin · −8%", value: mc.ror, render: (v) => fmt(v, 4), health: health(mc.ror, 0.01, 0.05, false) },
+    { label: "Sharpe p5", value: mc.sharpe_p5, render: (v) => fmt(v), health: mc.sharpe_p5 > 0 ? "good" : "bad" },
+    { label: "promotion gate", value: gatePass() ? "PASS" : "FAIL", health: gatePass() ? "good" : "bad", gate: true }]);
+  const E = equityChart();
+  const t0 = R.equity[0]?.time;                         // 45 whitespace bars: room for the first date label at the left edge
+  const lead = t0 ? Array.from({ length: 45 }, (_, i) => ({ time: t0 - (45 - i) * 86400 })) : [];
+  E.line.setData([...lead, ...R.equity]);
+  E.uw.setData([...lead, ...R.underwater]);
+  E.chart.timeScale().fitContent();
+  const M = R.monthly, mo = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const zmax = Math.max(1, ...M.pct.flat().filter(isNum).map(Math.abs));
+  Plotly.react("heatmap", [{ type: "heatmap", z: M.pct, y: M.years.map(String), x: mo, zmin: -zmax, zmax, xgap: 2, ygap: 2,
+    colorscale: [[0, "#ef4444"], [0.5, "#101622"], [1, "#10b981"]], colorbar: { thickness: 10, outlinewidth: 0, tickfont: { family: "JetBrains Mono", size: 10 } },
+    hovertemplate: "%{y} %{x}: %{z:.2f}%<extra></extra>", text: M.pct.map((r) => r.map((v) => isNum(v) ? v.toFixed(1) : "")), texttemplate: "%{text}",
+    textfont: { family: "JetBrains Mono", size: 10 } }],
+  layout({ margin: { l: 48, r: 10, t: 10, b: 36 }, yaxis: { autorange: "reversed", type: "category" }, xaxis: { tickangle: 0 } }), PCFG);
+  const per = Object.entries(R.per_strategy);
+  const years = [...new Set(per.flatMap(([, p]) => Object.keys(p.years)))].sort();
+  Plotly.react("years", per.map(([k, p], i) => ({ type: "bar", name: labelOf(k), x: years, y: years.map((y) => p.years[y] ?? null),
+    marker: { color: SERIES[i % SERIES.length] }, hovertemplate: `${p.label}<br>%{x}: %{y:.3f}R<extra></extra>` })),
+  layout({ barmode: "group", bargap: 0.25, xaxis: { type: "category" }, yaxis: { title: { text: "net R / trade", standoff: 8 } } }), PCFG);
+  $("#split").replaceChildren(table([["strategy", ([k]) => labelOf(k), "txt"], ["trades", ([, p]) => p.trades, "num"], ["net R", ([, p]) => fmt(p.net_R, 3), "num"],
+    ["t", ([, p]) => fmt(p.t), "num"], ["long · n / R", ([, p]) => `${p.long.trades} / ${fmt(p.long.net_R, 3)}`, "num"],
+    ["short · n / R", ([, p]) => `${p.short.trades} / ${fmt(p.short.net_R, 3)}`, "num"]], per));
+  await renderStress(Object.keys(R.risk));
+  fillInspectorSelect();
+  await loadTrades($("#trade-strategy").value, true);
+  if ($("#tab-mc").classList.contains("active")) renderMC(); else renderMCStats();
+}
+async function renderStress(keys) {
+  const ks = [0, 0.5, 1, 1.25, 1.5, 2, 2.5, 3];
+  const traces = [];
+  for (const [i, k] of keys.entries()) {
+    const t = await getTrades(k);
+    traces.push({ type: "scatter", mode: "lines+markers", name: labelOf(k), x: ks, line: { color: SERIES[i % SERIES.length], width: 2, shape: "spline" },
+      marker: { size: 6 }, hovertemplate: `${t.meta.label}<br>%{x}× cost: %{y:.3f}R<extra></extra>`,
+      y: ks.map((m) => t.rows.reduce((a, r) => a + r.r - (m - 1) * r.cost_r, 0) / t.rows.length) });
+  }
+  Plotly.react("stress", traces, layout({ xaxis: { title: { text: "cost multiple (1 = modelled)", standoff: 6 }, dtick: 0.5 },
+    yaxis: { title: { text: "net R / trade", standoff: 8 } },
+    shapes: [{ type: "line", xref: "paper", x0: 0, x1: 1, y0: 0, y1: 0, line: { color: "#5b6679", dash: "dot" } },
+      { type: "line", x0: 1, x1: 1, yref: "paper", y0: 0, y1: 1, line: { color: "rgba(99,102,241,.45)", dash: "dot" } }] }), PCFG);
+}
+
+// trade inspector
+function fillInspectorSelect() {
+  const keys = S.result ? Object.keys(S.result.risk) : chosen();
+  const pool = S.strategies.filter((s) => keys.includes(s.key));
+  const sel = $("#trade-strategy"), keep = sel.value;
+  sel.replaceChildren(...(pool.length ? pool : S.strategies).map((s) => h("option", { value: s.key, title: s.label }, `${shortLabel(s)} · ${s.symbol}`)));
+  if ([...sel.options].some((o) => o.value === keep)) sel.value = keep;
+}
+const FILTERS = {
+  all: (rows) => rows, wins: (rows) => rows.filter((x) => x.r.r > 0), stops: (rows) => rows.filter((x) => x.r.why === 1),
+  top: (rows) => [...rows].sort((a, b) => b.r.r - a.r.r).slice(0, 5), worst: (rows) => [...rows].sort((a, b) => a.r.r - b.r.r).slice(0, 5) };
+$$("#trade-filters button").forEach((b) => b.addEventListener("click", () => {
+  $$("#trade-filters button").forEach((x) => x.classList.toggle("active", x === b));
+  S.filter = b.dataset.f;
+  loadTrades($("#trade-strategy").value, true);
+}));
+async function loadTrades(key, autoFirst = false) {
+  if (!key) return;
+  const t = await getTrades(key);
+  S.key = key;
+  const rows = FILTERS[S.filter](t.rows.map((r, i) => ({ r, i })));
+  $("#filter-count").textContent = `${rows.length} of ${t.rows.length}`;
+  const tb = $("#trade-table tbody");
+  tb.replaceChildren(...rows.map(({ r, i }) => {
+    const tr = h("tr", {},
+      h("td", { class: "num" }, i + 1), h("td", {}, et(r.t_in)), h("td", { class: `txt ${r.side > 0 ? "good" : "bad"}` }, r.side > 0 ? "BUY" : "SELL"),
+      h("td", { class: `num ${r.r > 0 ? "good" : "bad"}` }, fmt(r.r, 2)), h("td", { class: "txt" }, ["time", "stop", "target"][r.why] ?? r.why));
+    tr.addEventListener("click", () => select(tr, t, r));
+    return tr;
+  }));
+  if (autoFirst && tb.firstChild) tb.firstChild.click();
+}
+function select(tr, t, r) {
+  $$("#trade-table tr.sel").forEach((x) => x.classList.remove("sel"));
+  tr.classList.add("sel");
+  const wrap = tr.closest(".table-wrap");
+  if (tr.offsetTop < wrap.scrollTop || tr.offsetTop > wrap.scrollTop + wrap.clientHeight - 30) wrap.scrollTop = tr.offsetTop - 40;   // no page jump
+  inspect(t, r);
+}
+$("#trade-strategy").addEventListener("change", (e) => loadTrades(e.target.value, true));
+$$("#tf-seg button").forEach((b) => b.addEventListener("click", () => {
+  $$("#tf-seg button").forEach((x) => x.classList.toggle("active", x === b));
+  S.tf = Number(b.dataset.tf);
+  if (S.sel) inspect(...S.sel);
+}));
+const dur = (s) => { const hh = Math.floor(s / 3600), mm = Math.round((s % 3600) / 60); return hh ? `${hh}h ${String(mm).padStart(2, "0")}m` : `${mm}m`; };
+let CC = null;
+async function inspect(t, r) {
+  S.sel = [t, r];
+  const tf = S.tf, pad = tf === 5 ? 6 * 3600 : 18 * 3600, dp = t.meta.symbol === "EURUSD" ? 5 : t.meta.symbol === "USDJPY" ? 3 : 2;
+  const start = r.t_in - pad, end = Math.min(r.t_out + pad / 2, 1735689600);
+  const cell = (k, v, cls = "") => h("div", {}, h("span", {}, k), h("b", { class: cls }, v));
+  $("#ribbon").replaceChildren(
+    h("div", { class: "head" }, h("span", {}, `${labelOf(S.key)} · ${t.meta.symbol} · ${r.side > 0 ? "BUY" : "SELL"}`), h("span", { class: "mono" }, `${et(r.t_in)} → ${et(r.t_out)} ET`)),
+    cell("entry", fmt(r.entry, dp)), cell("stop", isNum(r.stop) ? fmt(r.stop, dp) : "none", "bad"), cell(`exit · ${["time", "stop", "target"][r.why] ?? ""}`, fmt(r.exit, dp)),
+    cell("net R", `${r.r > 0 ? "+" : ""}${fmt(r.r, 3)}`, r.r > 0 ? "good" : "bad"), cell("duration", dur(r.t_out - r.t_in)), cell("cost R", fmt(r.cost_r, 3)));
+  let bars;
+  try { bars = await api(`/api/candles?symbol=${t.meta.symbol}&start=${start}&end=${end}&tf=${tf}`); }
+  catch (e) { return toast(e.message, "err"); }
+  if (S.sel[1] !== r) return;                                               // a newer click won
+  if (!CC) CC = { chart: LWC.createChart($("#candle-chart"), lwcOpts()) };
+  if (CC.series) CC.chart.removeSeries(CC.series);
+  const keep = [r.entry, r.stop, r.exit].filter(isNum);                     // keep entry / stop / exit on screen
+  CC.series = CC.chart.addSeries(LWC.CandlestickSeries, { upColor: C.good, downColor: C.bad, borderVisible: false, wickUpColor: C.good, wickDownColor: C.bad,
+    priceFormat: { type: "price", precision: dp, minMove: 10 ** -dp },
+    autoscaleInfoProvider: (base) => {
+      const a = base();
+      if (a?.priceRange) { a.priceRange.minValue = Math.min(a.priceRange.minValue, ...keep); a.priceRange.maxValue = Math.max(a.priceRange.maxValue, ...keep); }
+      return a;
+    } });
+  CC.series.priceScale().applyOptions({ scaleMargins: { top: 0.12, bottom: 0.1 } });
+  CC.series.setData(bars);
+  const snap = (x) => Math.floor(x / (tf * 60)) * tf * 60, long = r.side > 0;
+  LWC.createSeriesMarkers(CC.series, [
+    { time: snap(r.t_in), position: long ? "belowBar" : "aboveBar", color: "#6d8cff", shape: long ? "arrowUp" : "arrowDown", text: "entry" },
+    { time: snap(r.t_out), position: long ? "aboveBar" : "belowBar", color: r.r > 0 ? C.good : C.bad, shape: "circle", text: `exit ${fmt(r.r, 2)}R` }].sort((a, b) => a.time - b.time));
+  CC.series.createPriceLine({ price: r.entry, color: "#6d8cff", lineWidth: 1, lineStyle: LWC.LineStyle.Dotted, axisLabelVisible: true, title: "entry" });
+  if (isNum(r.stop)) CC.series.createPriceLine({ price: r.stop, color: C.bad, lineWidth: 2, lineStyle: LWC.LineStyle.Dashed, axisLabelVisible: true, title: "stop" });
+  CC.chart.timeScale().fitContent();
+}
+
+// ---- 2 monte carlo ----------------------------------------------------------------------------------------
+function renderWeights(resetToGlobal = false) {
+  const r = Number($("#risk").value);
+  const keep = resetToGlobal ? {} : Object.fromEntries($$("#weights input").map((x) => [x.dataset.key, x.value]));
+  const keys = chosen();
+  $("#weights").replaceChildren(...(keys.length ? keys.map((k) => {
+    const s = S.strategies.find((x) => x.key === k);
+    return h("label", { class: "strat", title: s.label }, h("div", {}, h("div", { class: "name" }, shortLabel(s)), h("small", {}, `${s.symbol} · ${s.trades} trades`)),
+      h("input", { type: "number", min: "0.10", max: "0.50", step: "0.05", value: keep[k] ?? r.toFixed(2), "data-key": k }));
+  }) : [h("p", { class: "muted" }, "Switch on strategies in the Research Lab.")]));
+}
+$("#resim").addEventListener("click", () => runPortfolio(Object.fromEntries($$("#weights input").map((x) => [x.dataset.key, Number(x.value)])),
+  $("#mc-status"), $("#resim"), "#resim-progress"));
+function renderMCStats() {
+  const mc = S.result?.mc;
+  if (!mc || mc.error) return;
+  kpis("#mc-stats", [
+    { label: "MDD p50", value: mc.mdd50, render: (v) => pct(v), health: health(mc.mdd50, 4, 6, false) },
+    { label: "MDD p95 · gate 6%", value: mc.mdd95, render: (v) => pct(v), health: health(mc.mdd95, 5.5, 6, false) },
+    { label: "risk of ruin", value: mc.ror, render: (v) => fmt(v, 4), health: health(mc.ror, 0.01, 0.05, false) },
+    { label: "Sharpe p5", value: mc.sharpe_p5, render: (v) => fmt(v), health: mc.sharpe_p5 > 0 ? "good" : "bad" },
+    { label: "Sharpe p50", value: mc.sharpe_p50, render: (v) => fmt(v), health: health(mc.sharpe_p50, 1, 0) },
+    { label: "final p50", value: mc.final_p50_pct, render: (v) => pct(v, 1), health: mc.final_p50_pct > 0 ? "good" : "bad" }]);
+}
+// vertical marker with a boxed label pill, nudged right of its line; row stacks pills downward to avoid collisions
+function vline(x, color, label, row, left = false) {
+  return { shape: { type: "line", x0: x, x1: x, yref: "paper", y0: 0, y1: 1, line: { color, dash: "dash", width: 1.5 } },
+    ann: { x, xref: "x", yref: "paper", y: 1 - row * 0.13, text: label, showarrow: false, xanchor: left ? "right" : "left", yanchor: "top", xshift: left ? -5 : 5,
+      font: { color, family: "JetBrains Mono", size: 10.5 }, bgcolor: "rgba(9,13,20,0.92)", bordercolor: color, borderwidth: 1, borderpad: 3 } };
+}
+function renderMC() {
+  const R = S.result, mc = R?.mc;
+  if (!mc || mc.error) return;
+  renderMCStats();
+  $("#fan-sub").textContent = `${mc.iters.toLocaleString()} circular block-bootstrap paths · block ${mc.block} · ${mc.trades} trades`;
+  const x = mc.step, b = mc.bands;
+  const paths = (mc.paths || []).map((y, i) => ({ x, y, mode: "lines", line: { color: "#cbd5e1", width: 1 }, opacity: 0.12,
+    hoverinfo: "skip", showlegend: i === 0, name: "sample paths", legendgroup: "paths" }));
+  const band = (lo, hi, c) => [{ x, y: b[hi], line: { width: 0 }, showlegend: false, hoverinfo: "skip", mode: "lines" },
+    { x, y: b[lo], fill: "tonexty", fillcolor: c, line: { width: 0 }, mode: "lines", name: `${lo}–${hi}`, hovertemplate: `${lo}: %{y:.3f}<extra></extra>` }];
+  Plotly.react("fan", [...paths, ...band("p5", "p95", "rgba(99,102,241,0.14)"), ...band("p25", "p75", "rgba(99,102,241,0.32)"),
+    { x, y: b.p50, mode: "lines", line: { color: "#6d8cff", width: 2.5 }, name: "median", hovertemplate: "median: %{y:.3f}<extra></extra>" }],
+  layout({ xaxis: { title: { text: "trade #", standoff: 6 } }, yaxis: { title: { text: "equity (start = 1)", standoff: 8 } },
+    shapes: [{ type: "line", xref: "paper", x0: 0, x1: 1, y0: 1, y1: 1, line: { color: "#5b6679", dash: "dot" } }] }), PCFG);
+  const hi = Math.max(14, Math.ceil(Math.max(...mc.mdd) + 1));
+  const lines = [vline(mc.mdd95, C.text, `p95 ${mc.mdd95.toFixed(2)}%`, 0), vline(6, C.warn, "6% gate", 1), vline(8, C.bad, "8% ruin", 2),
+    vline(12, "#a78bfa", "12% FundingPips", 0, true)];
+  Plotly.react("mdd-hist", [{ type: "histogram", x: mc.mdd, xbins: { start: 0, end: hi, size: hi / 90 }, marker: { color: "rgba(109,140,255,0.85)", line: { width: 0 } },
+    hovertemplate: "MDD %{x:.2f}%: %{y} paths<extra></extra>" }],
+  layout({ bargap: 0.04, xaxis: { title: { text: "max drawdown %", standoff: 6 }, range: [0, hi] }, yaxis: { title: { text: "paths", standoff: 8 } },
+    margin: { l: 56, r: 18, t: 16, b: 48 }, shapes: lines.map((l) => l.shape), annotations: lines.map((l) => l.ann) }), PCFG);
+  const sl = [vline(mc.sharpe_p5, C.warn, `p5 ${mc.sharpe_p5.toFixed(2)}`, 0), vline(0, C.bad, "0", 1), vline(mc.sharpe_p50, C.text, `p50 ${mc.sharpe_p50.toFixed(2)}`, 1)];
+  Plotly.react("sharpe-hist", [{ type: "histogram", x: mc.sharpe, nbinsx: 90, marker: { color: "rgba(16,185,129,0.8)", line: { width: 0 } },
+    hovertemplate: "Sharpe %{x:.2f}: %{y} paths<extra></extra>" }],
+  layout({ bargap: 0.04, xaxis: { title: { text: "annualised Sharpe", standoff: 6 } }, yaxis: { title: { text: "paths", standoff: 8 } },
+    margin: { l: 56, r: 18, t: 16, b: 48 }, shapes: sl.map((l) => l.shape), annotations: sl.map((l) => l.ann) }), PCFG);
+  const CR = R.correlation, labs = CR.keys.map(labelOf), full = CR.labels;
+  const hover = (i, j, extra) => `${full[i]}<br>× ${full[j]}<br>${extra}`;
+  Plotly.react("corr", [{ type: "heatmap", z: CR.corr, x: labs, y: labs, zmin: -1, zmax: 1, xgap: 3, ygap: 3,
+    colorscale: [[0, "#ef4444"], [0.5, "#101622"], [1, "#10b981"]], colorbar: { thickness: 10, outlinewidth: 0 },
+    text: CR.corr.map((r) => r.map((v) => isNum(v) ? v.toFixed(3) : "")), texttemplate: "%{text}", textfont: { family: "JetBrains Mono", size: 12 },
+    customdata: CR.corr.map((r, i) => r.map((v, j) => hover(i, j, `corr ${fmt(v, 3)}`))), hovertemplate: "%{customdata}<extra></extra>" }],
+  layout({ margin: { l: 90, r: 10, t: 10, b: 60 }, yaxis: { autorange: "reversed" } }), PCFG);
+  const share = CR.same_usd_share;
+  Plotly.react("usd", [{ type: "heatmap", z: share.map((r) => r.map((v) => (isNum(v) ? v : null))), x: labs, y: labs, zmin: 0, zmax: 1, xgap: 3, ygap: 3,
+    colorscale: [[0, "#101622"], [1, "#f59e0b"]], colorbar: { thickness: 10, outlinewidth: 0, tickformat: ".0%" },
+    text: CR.overlap.map((r, i) => r.map((n, j) => i === j ? "" : `${n} overlaps` + (isNum(share[i][j]) ? `<br>${(share[i][j] * 100).toFixed(0)}% same USD` : ""))),
+    texttemplate: "%{text}", textfont: { family: "JetBrains Mono", size: 12 },
+    customdata: CR.overlap.map((r, i) => r.map((n, j) => hover(i, j, `${n} overlapping positions`))), hovertemplate: "%{customdata}<extra></extra>" }],
+  layout({ margin: { l: 90, r: 10, t: 10, b: 60 }, yaxis: { autorange: "reversed" } }), PCFG);
+}
+
+// ---- 3 live -------------------------------------------------------------------------------------------------
+let LIVE = null;
+function connectLive() {
+  const ws = new WebSocket(`ws://${location.host}/ws/live`);
+  ws.onmessage = (e) => { LIVE = JSON.parse(e.data); renderLive(LIVE); };
+  ws.onclose = () => { setPill("OFFLINE", "DASHBOARD OFFLINE"); setTimeout(connectLive, 2000); };
+}
+function setPill(cls, text) { const p = $("#engine-pill"); p.className = `pill status ${cls}`; p.querySelector("b").textContent = text; }
+function limit(label, used, cap, headroomMoney) {
+  const share = isNum(used) ? Math.max(0, used) / cap : 0;
+  const lvl = share > 0.75 ? "bad" : share > 0.5 ? "warn" : "";
+  return h("div", { class: "limit" },
+    h("div", { class: "top" }, h("span", {}, label), h("span", { class: `badge ${lvl}` }, isNum(used) ? `${fmt(Math.max(0, used))}% / ${cap}%` : `— / ${cap}%`)),
+    h("div", { class: "track" }, h("div", { class: `fill ${lvl}`, style: `width:${Math.min(100, share * 100)}%` })),
+    h("div", { class: "foot" }, isNum(used) ? `headroom ${fmt(cap - Math.max(0, used))}%${isNum(headroomMoney) ? ` · ${Math.round(headroomMoney).toLocaleString()} account ccy` : ""}`
+      : "no engine snapshot yet"));
+}
+function renderLive(L) {
+  const status = L.status === "RUNNING" ? "LIVE" : L.status;
+  setPill(status, status);
+  $("#live-status").textContent = status;
+  $("#live-status").className = `big ${status === "STOPPED" ? "muted" : "good"}`;
+  $("#hb").textContent = L.heartbeat_age_s === null ? "no heartbeat" : `heartbeat ${fmt(L.heartbeat_age_s, 1)} s`;
+  const s = L.snapshot || {};
+  const money = (v) => isNum(v) ? Number(v).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : "—";
+  const kv = (pairs) => pairs.flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, v ?? "—")]);
+  $("#live-meta").replaceChildren(...kv([["broker / pid", `${L.broker ?? "—"} / ${L.engine_pid ?? "—"}`], ["gatekeeper", s.state], ["strategy", s.strategy],
+    ["equity", money(s.equity)], ["balance", money(s.balance)], ["last tick", s.tick ? `${s.tick.bid} / ${s.tick.ask}` : "—"],
+    ["snapshot", L.snapshot_stale ? "stale (engine stopped)" : "live"]]));
+  const lim = L.limits || {}, fpD = lim.fp_daily_pct ?? 4, fpS = lim.fp_static_pct ?? 12;
+  const base = s.baseline, init = s.initial_balance, eqv = s.equity;
+  $("#limit-bars").replaceChildren(
+    limit("daily loss", lim.daily_used_pct, fpD, isNum(base) && isNum(eqv) ? eqv - base * (1 - fpD / 100) : null),
+    limit("static loss from initial balance", lim.static_used_pct, fpS, isNum(init) && isNum(eqv) ? eqv - init * (1 - fpS / 100) : null),
+    h("div", { class: "muted small" }, `gatekeeper floors · daily ${fmt(lim.gk_daily_floor)} · overall ${fmt(lim.gk_overall_floor)}`));
+  const k = L.locks;
+  $("#locks").replaceChildren(...kv([["kill", k.kill_reason ? h("span", { class: "bad" }, k.kill_reason) : h("span", { class: "good" }, "none")],
+    ["daily lock", k.daily_locked_today ? h("span", { class: "bad" }, `locked (${k.daily_lock})`) : h("span", { class: "good" }, "none")],
+    ["loss streak", `${k.consec ?? 0} / ${s.max_consec ?? 3}`], ["entries", k.paused ? h("span", { class: "warn" }, `PAUSED · ${k.paused}`) : h("span", { class: "good" }, "allowed")]]));
+  renderNewsStatus(L.news || {});
+  const pos = s.positions || [];
+  $("#positions").replaceChildren(pos.length ? table([["ticket", (p) => p.ticket, "num"], ["side", (p) => p.side, "txt"], ["lots", (p) => p.volume, "num"],
+    ["open", (p) => p.price_open, "num"], ["SL", (p) => p.sl, "num"], ["TP", (p) => p.tp, "num"], ["P&L", (p) => fmt(p.profit), "num"]], pos) : h("p", { class: "muted" }, "flat"));
+  const log = $("#log"), top = String(L.log[0]?.id ?? "none");
+  if (log.dataset.top !== top) {
+    log.dataset.top = top;
+    log.replaceChildren(...(L.log.length ? L.log.map((e) => h("div", {}, `${e.ts.slice(0, 19).replace("T", " ")}  `, h("span", { class: "k" }, e.kind), `  ${e.data}`))
+      : [h("div", { class: "muted" }, "journal is empty")]));
+  }
+}
+let NEWS = null;
+function renderNewsStatus(n) {
+  const box = $("#news-alert"), key = JSON.stringify([n.error, n.blocked, n.valid_until]);
+  if (box.dataset.k === key) return;                       // keep the pulse animation running between 1 s pushes
+  box.dataset.k = key;
+  if (n.error) return box.replaceChildren(h("div", { class: "alert blocked" }, n.error));
+  const expired = n.blocked && n.blocked.startsWith("news calendar expired");
+  box.replaceChildren(expired ? h("div", { class: "alert" }, `⚠ Calendar expired (valid until ${n.valid_until}): every new entry is refused until it is updated.`)
+    : n.blocked ? h("div", { class: "alert blocked" }, n.blocked) : h("div", { class: "alert ok" }, `Clear · calendar valid until ${n.valid_until}`));
+}
+function renderEvents() {
+  const now = Date.now(), d = NEWS;
+  if (!d) return;
+  const up = d.events.map((e) => ({ ...e, t: Date.parse(e.utc) })).filter((e) => e.t + (d.minutes_after ?? 5) * 60e3 > now).sort((a, b) => a.t - b.t).slice(0, 6);
+  $("#news-events").replaceChildren(h("h3", {}, `Upcoming events · −${d.minutes_before} / +${d.minutes_after} min`), h("div", { class: "events" },
+    up.length ? up.map((e) => h("div", { class: "event", title: e.name }, h("div", { style: "min-width:0" }, h("div", { class: "name" }, e.name),
+      h("small", { class: "muted" }, `${e.utc.replace("T", " ").replace(":00Z", "")} UTC · ${et(e.t / 1000)} ET`)),
+    h("span", { class: "cd", "data-until": e.t - (d.minutes_before ?? 5) * 60e3 }, "…"))) : [h("p", { class: "muted" }, "No upcoming events.")]));
+  tick();
+}
+async function control(path, body, okMsg) {
+  try { const r = await api(path, { method: "POST", body }); toast(r.message || `${okMsg} · ${r.via ?? ""}`, "ok"); }
+  catch (e) { toast(e.message, "err"); }
+}
+const ask = (q) => { const v = prompt(q); return v && v.trim().length >= 3 ? v.trim() : null; };
+$("#btn-pause").addEventListener("click", () => { const r = ask("Pause new entries (open positions keep SL/TP). Reason:"); if (r) control("/api/control/pause", { paused: true, reason: r }, "Entries paused"); });
+$("#btn-resume").addEventListener("click", () => { const r = ask("Resume new entries. Reason:"); if (r) control("/api/control/pause", { paused: false, reason: r }, "Entries resumed"); });
+$("#btn-kill").addEventListener("click", () => {
+  const c = prompt("KILL closes every position and blocks all trading until a manual reset with the engine stopped.\nType KILL to confirm:");
+  if (c !== "KILL") return toast("Kill not confirmed.");
+  const r = ask("Kill reason:"); if (r) control("/api/control/kill", { confirm: "KILL", reason: r }, "Killed");
+});
+for (const [id, what] of [["#btn-reset-kill", "kill"], ["#btn-reset-lock", "daily-lock"]]) {
+  $(id).addEventListener("click", () => {
+    if (prompt(`Reset ${what}? Same as python -m msle.cli reset-${what}: refused while the engine heartbeat is fresh.\nType reset to confirm:`) !== "reset") return toast("Reset not confirmed.");
+    const r = ask("Reason (journaled):"); if (r) control("/api/control/reset", { what, confirm: "reset", reason: r }, "Reset");
+  });
+}
+// config
+async function loadConfig() {
+  try {
+    const [risk, strats, news, audit] = await Promise.all(["risk_limits", "strategies", "news_blackout"].map((n) => api(`/api/config/${n}`)).concat(api("/api/config_audit")));
+    $$("#risk-form input").forEach((i) => { i.value = risk[i.name]; });
+    $("#strat-toggles").replaceChildren(...Object.entries(strats.active).map(([k, v]) => {
+      const rule = RULES.find((r) => r.id === k), has = S.strategies.some((s) => s.key.includes(k) && !isBench(s));
+      return h("label", {}, h("span", { class: "lab" }, rule ? rule.short : k, h("small", { class: "mono" }, k),
+        h("span", { class: `tag ${has ? "ready" : "waiting"}` }, has ? "READY" : "WAITING DATA")), h("input", { type: "checkbox", class: "switch", "data-k": k, checked: v }));
+    }));
+    NEWS = news;
+    $("#news-json").value = JSON.stringify(news, null, 2);
+    renderEvents();
+    $("#audit").replaceChildren(...(audit.length ? audit.map((a) => h("div", {}, `${a.ts}  ${a.file}  ${a.user}${a.reason ? `  (${a.reason})` : ""}\n${a.diff}`))
+      : [h("div", { class: "muted" }, "no changes yet")]));
+  } catch (e) { toast(e.message, "err"); }
+}
+async function saveConfig(name, doc) {
+  try {
+    const reason = prompt("Reason for this change (audit log):") ?? "";
+    const r = await api(`/api/config/${name}`, { method: "PUT", body: { doc, reason } });
+    toast(r.changed ? `Saved ${name}\n${r.diff}` : `${name}: no change`, "ok");
+    loadConfig();
+  } catch (e) { toast(`Refused: ${e.message}`, "err"); }
+}
+$("#save-risk").addEventListener("click", () => saveConfig("risk_limits", Object.fromEntries($$("#risk-form input").map((i) => [i.name, Number(i.value)]))));
+$("#save-strats").addEventListener("click", () => saveConfig("strategies", { active: Object.fromEntries($$("#strat-toggles input").map((i) => [i.dataset.k, i.checked])) }));
+$("#save-news").addEventListener("click", () => {
+  let doc; try { doc = JSON.parse($("#news-json").value); } catch (e) { return toast(`Not valid JSON: ${e.message}`, "err"); }
+  saveConfig("news_blackout", doc);
+});
+
+// ---- 4 data ---------------------------------------------------------------------------------------------------
+const REFRESH_S = 5;
+let nextRefresh = REFRESH_S;
+async function loadIngest() {
+  nextRefresh = REFRESH_S;
+  try {
+    const d = await api("/api/ingest");
+    const inv = d.inventory, open = inv.filter((r) => !r.sealed);
+    const bySym = {};
+    open.forEach((r) => (bySym[r.symbol] ||= new Set()).add(r.year));
+    const ready = Object.values(bySym).filter((ys) => [2020, 2021, 2022, 2023, 2024].every((y) => ys.has(y))).length;
+    kpis("#data-strip", [
+      { label: "symbols ready · 2020–2024", value: ready, render: (v) => String(Math.round(v)), health: ready ? "good" : "warn" },
+      { label: "active downloads", value: d.logs.filter((l) => l.active).length, render: (v) => String(Math.round(v)), health: "neutral" },
+      { label: "total M1 bars · open years", value: open.reduce((a, r) => a + (r.rows || 0), 0), render: (v) => Math.round(v).toLocaleString(), health: "neutral" },
+      { label: "sealed holdout files", value: inv.filter((r) => r.sealed).length, render: (v) => String(Math.round(v)), health: "bad" }]);
+    $("#ingest").replaceChildren(table([["log", (l) => h("span", { title: l.log }, l.log.replace(/^ingest_?|\.log$/g, "") || "ingest"), "txt"], ["symbol", (l) => l.symbol ?? "—", "txt"],
+      ["status", (l) => l.finished ? h("span", { class: "badge done" }, "finished") : l.active ? h("span", { class: "badge dl" }, "downloading") : h("span", { class: "badge idle" }, "idle"), "txt"],
+      ["progress", (l) => {
+        const tot = l.files_expected, p = tot ? Math.min(1, l.ok / tot) : (l.finished ? 1 : 0);
+        return h("div", { class: "dlbar" }, h("div", { class: "track" }, h("div", { class: `fill ${l.active ? "active" : l.finished ? "done" : ""}`, style: `width:${p * 100}%` })),
+          h("small", { class: "muted" }, tot ? `${(p * 100).toFixed(1)}% — ${l.ok.toLocaleString()} / ${tot.toLocaleString()} files` : l.finished ? "complete" : "—"));
+      }],
+      ["days", (l) => l.days_total ? `${l.days_done} / ${l.days_total}` : "—", "num"], ["current date", (l) => l.current_date ?? "—"],
+      ["ok latency", (l) => isNum(l.recent_ok_latency_s) ? `${fmt(l.recent_ok_latency_s, 1)} s` : "—", "num"],
+      ["retries · 503 / 429", (l) => `${l.retries} · ${l.http_503} / ${l.http_429}`, "num"], ["files/min", (l) => fmt(l.files_per_min, 1), "num"],
+      ["ETA", (l) => isNum(l.eta_h) ? `${fmt(l.eta_h, 1)} h` : (l.active ? "measuring…" : "—"), "num"],
+      ["last write", (l) => `${fmt(l.last_write_age_s / 60, 1)} min`, "num"]], d.logs));
+    $("#raw").replaceChildren(table([["symbol", (r) => r[0], "txt"], ["cached .bi5", (r) => r[1].toLocaleString(), "num"]], Object.entries(d.raw_cached)));
+    $("#inventory").replaceChildren(table([["symbol", (r) => r.symbol, "txt"], ["year", (r) => r.year, "num"],
+      ["kind", (r) => r.sealed ? h("span", { class: "badge sealed" }, "SEALED") : h("span", { class: `badge ${r.kind === "BID+ASK" ? "ba" : "bo"}` }, r.kind), "txt"],
+      ["rows", (r) => r.sealed ? "not opened" : r.rows.toLocaleString(), "num"], ["size MB", (r) => fmt(r.size_mb, 1), "num"], ["file", (r) => r.file, "txt"]], inv));
+  } catch (e) { toast(e.message, "err"); }
+}
+setInterval(() => {
+  if (!$("#tab-data").classList.contains("active")) return;
+  nextRefresh -= 1;
+  const r = $("#refresh");
+  r.querySelector("span").textContent = `next refresh in ${Math.max(0, nextRefresh)}s`;
+  r.querySelector("i").style.setProperty("--r", Math.max(0, nextRefresh) / REFRESH_S);
+  if (nextRefresh <= 0) loadIngest();
+}, 1000);
+
+// ---- boot ------------------------------------------------------------------------------------------------------
+$$(".tab").forEach((t) => [...t.querySelectorAll(".card, .kpis")].forEach((c, i) => {
+  c.classList.add("reveal"); c.style.setProperty("--i", i);
+  c.addEventListener("animationend", (e) => { if (e.target === c) c.classList.remove("reveal"); }, { once: true });   // let :hover transform work afterwards
+}));
+kpis("#stats", ["trades / yr", "total return", "annual Sharpe", "continuous MDD", "worst day · vs 4%", "MC MDD95 · gate 6%", "risk of ruin · −8%", "Sharpe p5", "promotion gate"]
+  .map((label) => ({ label, value: "—" })));
+$("#stats").classList.add("skeleton");
+moveInk();
+connectLive();
+loadStrategies().then(() => { if (chosen().length) $("#run").click(); else $("#stats").classList.remove("skeleton"); })
+  .catch((e) => toast(e.message, "err"));
