@@ -174,6 +174,23 @@ stalled Dukascopy feed is visible at once.
   sweep-FVG short slice is not pursued. The next direction (NAS100 intraday or 4H/daily swing on the
   data on disk) is undecided.
 
+### Track 1: BOS + retest and Asian drift (2026-12-26, `bos_retest_screen.py`)
+
+- **XAUUSD BOS + retest: closed.** All 8 rows lost after costs: the best was −0.002R (t = −0.04), and every
+  q value was 0.94.
+- **XAUUSD Asian drift: closed for good.** With a 5% catastrophe stop instead of 3× the 15M ATR, gross is
+  about +0.5 bps against about 1.5 bps of cost (net −0.86 / −0.28 bps at 00:00 / 01:00 UTC). The tight
+  stop was not what killed it.
+- **One frozen, unverified candidate: EURUSD 5m conservative BOS + retest, 13-pip floor, 2R.**
+  - Result: 300 trades, +0.124R net, t = 1.79, p = 0.037 one-sided.
+  - That becomes q = 0.94 across the 28 Track 1 rows. Against the random-direction control, p = 0.006.
+  - Both sides made money (longs +0.089R, shorts +0.162R).
+  - Status: parked as is, with zero tuning and no ML. 2025–2026 stay untouched until Track 2 (NAS100) and
+    Track 3 (USDJPY) have run.
+- **Tracks 2 and 3 are built, waiting for their data:** `nas100_ib_ivb_screen.py` and
+  `usdjpy_gotobi_screen.py`, sharing `screen_kit.py` (a real bid/ask resolver plus Benjamini-Hochberg q
+  values and the random-direction control). Both need full BID+ASK downloads.
+
 ## Broker / prop-firm hosting
 
 Keep FundingPips accounts **off cloud VPS / datacenter IPs and VPNs**. Run them from a residential
