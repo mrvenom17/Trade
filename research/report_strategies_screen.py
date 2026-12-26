@@ -355,7 +355,7 @@ def run(tr, A, sym, mult) -> dict:
     r = (x[ok] - e[ok]) * tr["side"][ok] / tr["stop_d"][ok] - comm_r
     bps = (x[ok] - e[ok]) * tr["side"][ok] / e[ok] * 1e4
     return {"ok": ok, "r": r, "bps": bps, "comm_r": comm_r, "t_in": t_in[ok], "t_out": t_out[ok],
-            "side": tr["side"][ok], "e": e[ok]}
+            "side": tr["side"][ok], "e": e[ok], "x": x[ok]}
 
 
 def year_of(ts) -> np.ndarray:
