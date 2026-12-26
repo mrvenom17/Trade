@@ -219,10 +219,112 @@ def evaluate(name, tr, a, comm, L, promo, rng, draws) -> dict:
     return row
 
 
+def stream(sym, a=None) -> dict:
+    """Base-cost resolved trades of a market's rule (as in the screen), with its NY day ids."""
+    a = a or load(sym)
+    days, atr = daily_atr(a["ts"], mids(a))
+    keep = np.array([morning(d).year in YEARS for d in days])
+    tr, _ = drop_closed(builder(sym, days[keep], atr[keep])(a), a, lambda t: np.full(len(t["t"]), COMM[sym]))
+    res = sk.run(tr, a, COMM[sym])
+    res["day"] = trading_day_ids(res["t_in"])
+    return res
+
+
+def combine(streams, risk) -> dict:
+    """Fixed-fractional portfolio: each trade risks `risk` of equity at its entry, P&L booked at its exit;
+    positions of different rules may overlap. No daily cap / tilt (raw exposure). ponytail: realized equity
+    only, no floating P&L (a stop bounds each trade at about -1R; gaps beyond it show in r)."""
+    ev = sorted((t_out, t_in, r) for s in streams for t_in, t_out, r in zip(s["t_in"], s["t_out"], s["r"]))
+    eq, pts, rets = 1.0, [], []
+    for t_out, t_in, r in ev:
+        rets.append(risk * r)
+        eq *= 1 + risk * r          # ponytail: sized on equity at exit, not entry; differs by < risk^2 per overlap
+        pts.append((t_out, eq))
+    t, e = np.array([p[0] for p in pts]), np.array([p[1] for p in pts])
+    day = trading_day_ids(t)
+    curve = np.r_[1.0, e]
+    peak = np.maximum.accumulate(curve)
+    start = {}
+    prev = 1.0
+    worst_day, daily = 0.0, {}
+    for d, x in zip(day, e):
+        start.setdefault(d, prev)
+        worst_day = min(worst_day, x / start[d] - 1)        # intraday worst on realized equity
+        daily[d] = x / start[d] - 1
+        prev = x
+    all_days = np.arange(day.min(), day.max() + 1)
+    dr = np.array([daily.get(d, 0.0) for d in all_days])
+    wk = np.array([morning(d).weekday() < 5 for d in all_days])
+    dr = dr[wk]
+    return {"rets": np.array(rets), "t": t, "total_pct": (e[-1] - 1) * 100, "mdd_pct": ((1 - curve / peak).max()) * 100,
+            "worst_day_pct": worst_day * 100, "sharpe": dr.mean() / dr.std(ddof=1) * np.sqrt(252)}
+
+
+def portfolio(promo):
+    """Read-only: #1 xau_ny_mom + #4 eurusd_fade_short, 2020-2024, rules unchanged."""
+    xa, ea = load("XAUUSD"), load("EURUSD")
+    x, e = stream("XAUUSD", xa), stream("EURUSD", ea)
+    print(f"#1 xau_ny_mom {len(x['r'])} trades, #4 eurusd_fade_short {len(e['r'])} trades (base cost)")
+    days = np.union1d(x["day"], e["day"])
+    rx, re_ = (pd.Series(s["r"], index=s["day"]).groupby(level=0).sum().reindex(days, fill_value=0.0).to_numpy()
+               for s in (x, e))
+    print(f"daily R correlation, all {len(days)} days with a trade in either: {np.corrcoef(rx, re_)[0, 1]:+.3f}")
+    both = np.intersect1d(x["day"], e["day"])
+    bx = pd.Series(x["r"], index=x["day"]).loc[both].to_numpy()
+    be = pd.Series(e["r"], index=e["day"]).loc[both].to_numpy()
+    sx = pd.Series(x["side"], index=x["day"]).loc[both].to_numpy()
+    xi = {d: (a_, b_) for d, a_, b_ in zip(x["day"], x["t_in"], x["t_out"])}
+    ei = {d: (a_, b_) for d, a_, b_ in zip(e["day"], e["t_in"], e["t_out"])}
+    ov = np.array([max(xi[d][0], ei[d][0]) < min(xi[d][1], ei[d][1]) for d in both])
+    # USD exposure: XAU long = short USD; EUR short = long USD. Same USD sign <=> XAU short with the EUR short.
+    same = sx < 0
+    print(f"days both traded: {len(both)}; positions open at the same time on {ov.sum()}")
+    for lab, m in (("all both-days", np.ones(len(both), bool)), ("overlapping", ov),
+                   ("overlap, same USD side (XAU short + EUR short = 2x long USD)", ov & same),
+                   ("overlap, opposite USD side (XAU long + EUR short, offsetting)", ov & ~same)):
+        if m.sum() > 2:
+            c = np.corrcoef(bx[m], be[m])[0, 1]
+            print(f"  {lab:64s} n {m.sum():3d}  corr {c:+.3f}  mean R #1 {bx[m].mean():+.3f}  #4 {be[m].mean():+.3f}  "
+                  f"sum {(bx[m] + be[m]).mean():+.3f}  both lost {((bx[m] < 0) & (be[m] < 0)).mean():.0%}  "
+                  f"worst day sum {(bx[m] + be[m]).min():+.2f}R")
+    rows = []
+    for risk in (0.0025, 0.0030, 0.0035, 0.0050):
+        for lab, ss in (("#1 alone", [x]), ("#4 alone", [e]), ("#1 + #4", [x, e])):
+            c = combine(ss, risk)
+            mc = simulate(c["rets"], trades_per_year(c["t"]), promo["mc_iterations"], promo["block_len"],
+                          promo["ruin_pct"], promo["mc_seed"])
+            ok, why = gate(mc, promo)
+            rows.append({"risk_pct": risk * 100, "book": lab, "trades_yr": trades_per_year(c["t"]),
+                         "total_pct": c["total_pct"], "sharpe_ann": c["sharpe"], "worst_day_pct": c["worst_day_pct"],
+                         "fp_4pct_daily": "ok" if c["worst_day_pct"] > -4 else "BREACH", "mdd_pct": c["mdd_pct"],
+                         "mdd95": mc["mdd95_pct"], "ror": mc["ror"], "sharpe_p5": mc["sharpe_p5"],
+                         "gate": "PASS" if ok else "fail: " + "; ".join(why)})
+    pd.set_option("display.width", 260, "display.max_columns", 30, "display.float_format", "{:.3f}".format,
+                  "display.max_colwidth", 60)
+    print("\nportfolio (fixed fractional, overlapping positions allowed, no daily cap; MC: 10,000 block-bootstrap "
+          "paths of the per-trade returns, ruin = -8%)")
+    df = pd.DataFrame(rows)
+    print(df.to_string(index=False))
+    print("\n#4 eurusd_fade_short at wider all-in Asian-session costs (spread + 0.5 pip commission; rules unchanged)")
+    for all_in in (0.65, 1.0, 1.5, 2.0, 2.5):
+        sp = (all_in - 0.5) * 1e-4
+        b = {**ea, **{f"ask_{k}": ea[f"bid_{k}"] + sp for k in "ohlc"}}
+        days, atr = daily_atr(b["ts"], mids(b))
+        keep = np.array([morning(d).year in YEARS for d in days])
+        tr, _ = drop_closed(builder("EURUSD", days[keep], atr[keep])(b), b, lambda t: np.full(len(t["t"]), 0.5e-4))
+        r = sk.run(tr, b, 0.5e-4)["r"]
+        print(f"  all-in {all_in:.2f} pip: {len(r)} trades  net {r.mean():+.3f}R  t {r.mean() / (r.std(ddof=1) / np.sqrt(len(r))):+.2f}")
+    OUT.mkdir(parents=True, exist_ok=True)
+    df.to_csv(OUT / "five_market_portfolio.csv", index=False)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--controls", type=int, default=500)
+    ap.add_argument("--portfolio", action="store_true", help="read-only #1 + #4 correlation / portfolio diagnostic")
     args = ap.parse_args()
+    if args.portfolio:
+        return portfolio(load_config()["promotion"])
     L = dataclasses.replace(load_risk(), overall_loss_pct=100.0)
     promo = load_config()["promotion"]
     rng = np.random.default_rng(7)

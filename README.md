@@ -205,6 +205,13 @@ Five locked intraday rules, one per market, on a daily ATR(14) built from 17:00 
 - **#1:** shorts carry it (+0.175R, against +0.060R for longs).
 - **#4:** its same-direction time-only benchmark (sell 19:00 ET every day) makes only +0.027R.
 - **Both fail the Monte Carlo gate at 0.5% risk** (MDD95 above 6%). Neither is promoted.
+- **Portfolio check (`--portfolio`, read-only, rules unchanged):**
+  - The two rules are uncorrelated: daily R correlation is −0.006.
+  - **#1 + #4 at 0.25% risk per trade is the first full Monte Carlo PASS:** Sharpe 1.44, MDD95 5.05%,
+    risk of ruin 0.000, Sharpe p5 0.84. The worst day was −0.51%, far inside FundingPips' 4% daily limit.
+  - At 0.30% risk the combined book fails the drawdown gate (MDD95 6.03%).
+  - #4 holds up at Asian-session costs: +0.127R at 1.5 pips all-in, +0.098R at 2.5 pips.
+  - This is all in-sample on 2020–2024; 2025–2026 stay sealed.
 - **Still waiting for data:** #2 NAS100, #3 USDJPY and #5 WTI (`LIGHTCMDUSD`, now in `dukascopy_ingest.py`).
   Each runs automatically once its full BID+ASK 2020–2024 Parquet files exist.
 
