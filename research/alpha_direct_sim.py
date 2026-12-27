@@ -133,16 +133,126 @@ def feasibility(trs, risk_pct) -> list[dict]:
     return rows
 
 
+def paths(contract, names) -> pd.DataFrame:
+    """Each trade's 1-lot P&L marked at every M1 bar close while open (longs at bid, shorts at ask), plus the
+    export's extra per-trade cost beyond the fill prices; the last mark is replaced by the export's net P&L."""
+    rows, data = [], {}
+    for name in names:
+        key, sym, cat = STREAMS[name]
+        assert not cat, "profit-cap diagnostic: catastrophe-stop streams not modelled"
+        df = pd.read_csv(OUT / "trades" / f"{key}.csv")
+        assert df["t_out"].max() < SEAL, "2025+ must stay sealed"
+        a, c = data.setdefault(sym, fm.load(sym)), contract[sym]
+        for t_in, t_out, side, e, x, r, R in df[["t_in", "t_out", "side", "entry", "exit", "r", "R"]].itertuples(False):
+            p, q = np.searchsorted(a["ts"], t_in), max(np.searchsorted(a["ts"], t_out), np.searchsorted(a["ts"], t_in) + 1)
+            extra = r * R - (x - e) * side                            # costs beyond the fills (EUR commission model)
+            mark = (a["bid_c"][p:q] if side > 0 else a["ask_c"][p:q]) - e
+            rows.append({"asset": name, "t_in": t_in, "t_out": t_out, "R1": R * c, "risk_1lot": R * c,
+                         "ts": a["ts"][p:q] + 60, "pnl": np.append((mark[:-1] * side + extra) * c, r * R * c)})
+    tr = pd.DataFrame(rows).sort_values("t_in").reset_index(drop=True)
+    tr["day"] = alpha_day(tr["t_in"])
+    assert (tr["day"] == alpha_day(tr["t_out"])).all(), "a trade spans a 22:01 UTC reset"
+    return tr
+
+
+def day_outcome(day_tr, lots, cap):
+    """One Alpha day with fixed lots per trade: [(t_close, pnl, r)], and whether the cap fired.
+    Cap: once closed + floating P&L (marked at bar closes) >= cap, close everything at that close; no new entries."""
+    grid = np.unique(np.concatenate([t.ts for t in day_tr]))
+    contrib = []
+    for t, lo in zip(day_tr, lots):
+        v = np.zeros(len(grid))
+        i = np.searchsorted(grid, t.ts)
+        v[i] = t.pnl * lo
+        v[i[-1]:] = t.pnl[-1] * lo                                    # closed: final P&L from then on
+        contrib.append(v)
+    total = np.sum(contrib, axis=0)
+    hit = np.flatnonzero(total >= cap)
+    k = hit[0] if len(hit) else None
+    out = []
+    for t, lo, v in zip(day_tr, lots, contrib):
+        if not lo:
+            continue
+        if k is None or t.t_out <= grid[k]:
+            out.append((t.t_out, v[-1], t.pnl[-1] / t.R1))
+        elif t.ts[0] <= grid[k]:                                      # open at the cap: closed at that mark
+            out.append((grid[k], v[k], v[k] / lo / t.R1))
+    return sorted(out), k is not None
+
+
+def cap_diag(tr, risk_pct, cap):
+    """Rolling starts + one full 2020-2024 account, sized on the balance at each entry, realized checks."""
+    days = [(d, list(g.itertuples())) for d, g in tr.groupby("day")]
+    memo = {}
+
+    def play(bal, d, ts):
+        lots = tuple(float(lots_for(risk_pct / 100 * bal, np.array([t.risk_1lot]))[0][0]) for t in ts)
+        if (d, lots) not in memo:
+            memo[(d, lots)] = day_outcome(ts, lots, cap)
+        return memo[(d, lots)]
+
+    def account(i0, stop):
+        bal, hwm, best, t100, n, net_r, capped = START, START, 0.0, None, 0, 0.0, 0
+        for d, ts in days[i0:]:
+            closes, fired = play(bal, d, ts)
+            day_start, today = bal, 0.0
+            capped += fired
+            for t, pnl, r in closes:
+                bal += pnl
+                today += pnl
+                n, net_r = n + 1, net_r + r
+                if stop and (bal - day_start <= -DAILY or bal < min(hwm - TRAIL, START)):
+                    return {"end": "daily" if bal - day_start <= -DAILY else "trailing", "t": t, "t100": t100}
+            hwm, best = max(hwm, bal), max(best, today)
+            prof = bal - START
+            if closes and prof >= TARGET and t100 is None:
+                t100 = closes[-1][0]
+            if stop and closes and prof >= TARGET and best <= BEST_DAY * prof:
+                return {"end": "payout", "t": closes[-1][0], "t100": t100, "best": best}
+        return {"end": "open", "t": None, "t100": t100, "bal": bal, "n": n, "net_r": net_r, "capped": capped}
+
+    full = account(0, stop=False)
+    starts = pd.date_range("2020-02-03", "2023-12-25", freq="W-MON", tz="UTC")
+    first = np.array([ts[0].t_in for _, ts in days])
+    res = []
+    for s in starts:
+        o = account(int(np.searchsorted(first, int(s.timestamp()))), stop=True)
+        o["days"] = (o["t"] - s.timestamp()) / 86400 if o["t"] else np.nan
+        o["d100"] = (o["t100"] - s.timestamp()) / 86400 if o["t100"] else np.nan
+        res.append(o)
+    ends = pd.Series([o["end"] for o in res])
+    pay = [o for o in res if o["end"] == "payout"]
+    return {"risk_pct": risk_pct, "daily_cap_$": cap, "total_return_$": full["bal"] - START,
+            "total_return_%": (full["bal"] / START - 1) * 100, "trades": full["n"], "net_R": full["net_r"],
+            "capped_days": full["capped"], "payout_pct": (ends == "payout").mean() * 100,
+            "trail_breach_pct": (ends == "trailing").mean() * 100, "daily_breach_pct": (ends == "daily").mean() * 100,
+            "open_pct": (ends == "open").mean() * 100, "best_day_$_med": np.median([o["best"] for o in pay]) if pay else np.nan,
+            "days_to_+$100_med": np.nanmedian([o["d100"] for o in res]),
+            "days_to_payout_med": np.median([o["days"] for o in pay]) if pay else np.nan}
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--us100-contract", type=float, default=1.0,
                     help="US100 contract size ($ per index point per 1.00 lot): check MT5 symbol spec")
     ap.add_argument("--books", default=",".join(BOOKS), help="comma list of: " + ", ".join(BOOKS))
+    ap.add_argument("--profit-cap", default="", help="diagnostic only: comma list of $ daily profit caps, e.g. "
+                    "14.5,18 (run on each --books book, 0.25%% and 0.35%% risk, vs uncapped)")
     args = ap.parse_args()
     books = args.books.split(",")
     if unknown := set(books) - set(BOOKS):
         ap.error(f"unknown books {sorted(unknown)}")
     contract = {"XAUUSD": 100.0, "EURUSD": 100_000.0, "USATECHIDXUSD": args.us100_contract}
+    if args.profit_cap:
+        caps = [np.inf] + [float(c) for c in args.profit_cap.split(",")]
+        pd.set_option("display.width", 260, "display.max_columns", 30, "display.float_format", "{:.2f}".format)
+        for book in books:
+            tr = paths(contract, BOOKS[book])
+            print(f"\n== daily profit cap diagnostic: {book}, realized checks, 204 rolling starts + one full 2020-2024 "
+                  "account (cap: close all at the first M1 close where closed + floating >= cap; no new entries "
+                  "until 22:01 UTC) ==")
+            print(pd.DataFrame([cap_diag(tr, rp, c) for rp in (0.25, 0.35) for c in caps]).to_string(index=False))
+        return
     trs = load_trades(contract)
     pd.set_option("display.width", 260, "display.max_columns", 30, "display.float_format", "{:.2f}".format)
     print(f"contract sizes: XAUUSD 100 oz, EURUSD 100,000, US100 {args.us100_contract:g} $/pt per lot; min lot 0.01, "

@@ -312,6 +312,16 @@ Every book passes the Monte Carlo gate and stays far inside FundingPips' 4% dail
   - A binary "above the training win rate" cutoff threw away trades that were still profitable (+0.004R to +0.045R).
   - Total return fell against taking every raw signal: 2023–24 sum R was 15.7–23.0 against 23.9 for raw.
 
+### Alpha Capital Direct $2,500 and the Co-Pilot (2026-12-28, `alpha_direct_sim.py`)
+
+- **Manual execution only.** `execution_mode` is `copilot_alert_only`: the dashboard's Live tab shows trade tickets and rule checks, you place every order in MT5, and the engine refuses `--broker mt5`.
+- **Gold does not size cleanly at $2,500.** A 0.01 lot of #1 risks about 0.50% whatever the target, so Gold-free books were tested (204 rolling starts, 2020–2024, US100 at $1/pt).
+- **Daily profit cap (`--profit-cap`, a fixed cap, not tuned or made dynamic).** On **EUR + #2 at 0.35% with an $18 cap**:
+  - 100% of starts are payout-eligible, with 0% trailing and 0% daily breaches.
+  - Net R is 88.9 against 95.2 uncapped.
+  - Median time to a 15%-consistent payout is **254 days against 590 uncapped**.
+  - At 0.25%, the cap barely matters for return.
+
 ## Broker / prop-firm hosting
 
 Keep FundingPips accounts **off cloud VPS / datacenter IPs and VPNs**. Run them from a residential
