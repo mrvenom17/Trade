@@ -122,6 +122,32 @@
 
 <!-- 3 LIVE ---------------------------------------------------------------------------------------->
 <section id="tab-live" class="tab">
+  <div class="card copilot">
+    <div class="cp-head">
+      <h2>Co-Pilot <small id="cp-profile">manual execution</small></h2>
+      <span class="pill alert-only" title="execution_mode copilot_alert_only: the backend never sends an order to this account">ALERT-ONLY · you place every order in MT5</span>
+      <span id="cp-feed" class="pill"></span>
+      <span class="cp-replay" id="cp-replay">
+        <input type="datetime-local" id="cp-time" step="60" max="2024-12-31T23:59" title="replay time, UTC (2025+ is sealed)">
+        <button id="cp-go">Replay at (UTC)</button><button id="cp-reset" title="clear the fills logged in replay">Reset replay ledger</button>
+      </span>
+      <button id="cp-alerts" class="cp-alerts">Enable sound + notifications</button>
+    </div>
+    <div id="cp-error"></div>
+    <div id="cp-stats" class="kpis"></div>
+    <div class="cp-grid">
+      <div>
+        <h3>Per-asset open risk <small id="cp-cap"></small></h3>
+        <div id="cp-assets"></div>
+        <h3>Logged positions <small>your manual fills</small></h3>
+        <div id="cp-open" class="table-x"></div>
+      </div>
+      <div>
+        <h3>Trade tickets <small id="cp-now"></small></h3>
+        <div id="cp-tickets"></div>
+      </div>
+    </div>
+  </div>
   <div class="grid three">
     <div class="stack">
       <div class="card">
@@ -180,8 +206,11 @@
           <label>spread × median cap <input name="spread_median_mult" type="number" step="0.1" min="1" max="5"></label>
           <button id="save-risk">Save risk limits</button>
         </div>
-        <h3>Active strategies</h3>
-        <div id="strat-toggles" class="form"></div>
+        <h3>Account profile <small>config/account_profile.json</small></h3>
+        <div id="profile-form" class="form"></div>
+        <button id="save-profile">Save account profile</button>
+        <h3>Strategy parameters <small>config/strategies.json · co-pilot</small></h3>
+        <div id="strat-params"></div>
         <button id="save-strats">Save strategies</button>
         <details class="drawer">
           <summary>Change history</summary>

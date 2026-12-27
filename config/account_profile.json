@@ -1,0 +1,19 @@
+{
+  "name": "Alpha Capital Direct $2,500",
+  "balance": 2500.0,
+  "daily_loss_pct": 3.0,
+  "daily_reset_utc": "22:01",
+  "trailing_dd_pct": 5.0,
+  "trailing_lock_at_start": true,
+  "max_risk_per_asset_pct": 1.0,
+  "per_asset_safety_usd": 22.0,
+  "asset_reopen_cooldown_min": 10,
+  "consistency_best_day_pct": 15.0,
+  "payout_buffer_pct": 3.0,
+  "payout_min_profit_pct": 1.0,
+  "max_lot_per_position": 1.25,
+  "news_blackout_min": 5,
+  "no_weekend_holds": true,
+  "inactivity_days": 30,
+  "execution_mode": "copilot_alert_only"
+}

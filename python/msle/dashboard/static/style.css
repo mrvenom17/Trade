@@ -232,3 +232,31 @@ textarea { width: 100%; height: 200px; font: 11px/1.45 var(--mono); resize: vert
 }
 #split { overflow-x: auto; } #split th, #split td { padding: 6px 5px; } #split td:first-child { white-space: normal; overflow-wrap: anywhere; min-width: 96px; } #ingest th, #ingest td { padding: 6px 7px; }
 #ingest .dlbar { min-width: 170px; }
+
+/* ---- co-pilot ---- */
+.copilot { margin-bottom: 14px; }
+.cp-head { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 12px; } .cp-head h2 { margin: 0 6px 0 0; }
+.pill.alert-only { color: #fcd34d; border-color: rgba(245, 158, 11, .5); background: rgba(245, 158, 11, .08); }
+.cp-replay { display: inline-flex; gap: 6px; align-items: center; margin-left: auto; } .cp-replay input { width: 190px; }
+.cp-alerts.on { border-color: var(--good); color: #6ee7b7; }
+.cp-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr); gap: 18px; margin-top: 4px; }
+.meter { margin: 6px 0 10px; } .meter .top { display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 4px; }
+.meter .track { height: 7px; border-radius: 99px; background: var(--card2); overflow: hidden; }
+.meter .fill { height: 100%; background: var(--good); transition: width .4s; } .meter .fill.warn { background: var(--warn); } .meter .fill.bad { background: var(--bad); }
+.ticket { border: 1px solid var(--line2); border-radius: 10px; padding: 12px; margin-bottom: 10px; background: var(--card2); }
+.ticket.pending.approved { border-color: rgba(16, 185, 129, .6); box-shadow: 0 0 0 3px rgba(16, 185, 129, .12); animation: glow 1.6s ease-in-out 3; }
+.ticket.blocked { border-color: rgba(239, 68, 68, .5); } .ticket.expired, .ticket.closed { opacity: .6; }
+@keyframes glow { 50% { box-shadow: 0 0 0 6px rgba(16, 185, 129, .25); } }
+@media (prefers-reduced-motion: reduce) { .ticket.pending.approved { animation: none; } }
+.ticket .t-head { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; }
+.ticket .t-head b { font-size: 15px; } .ticket .side-buy { color: #6ee7b7; } .ticket .side-sell { color: #fca5a5; }
+.ticket .t-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(105px, 1fr)); gap: 6px 12px; margin-bottom: 8px; }
+.ticket .t-grid div span { display: block; color: var(--muted); font-size: 10.5px; text-transform: uppercase; letter-spacing: .5px; }
+.ticket .t-grid div b { font: 600 14px "JetBrains Mono", monospace; }
+.ticket .checks { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 2px 14px; font-size: 12px; margin: 6px 0 10px; }
+.ticket .checks .ok::before { content: "✓ "; color: var(--good); } .ticket .checks .no::before { content: "✗ "; color: var(--bad); }
+.ticket .checks .warn::before { content: "! "; color: var(--warn); } .ticket .checks small { color: var(--dim); }
+.ticket .t-act { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; } .ticket .t-act input { width: 110px; }
+.ticket .t-act label { display: inline-flex; gap: 4px; align-items: center; font-size: 11px; color: var(--muted); }
+.params { border: 1px solid var(--line); border-radius: 8px; margin-bottom: 8px; } .params > summary { padding: 7px 10px; cursor: pointer; display: flex; gap: 8px; align-items: center; }
+.params .form { padding: 0 10px 10px; } .params input[type=text], .params input[type=number] { width: 120px; }

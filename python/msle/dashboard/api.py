@@ -28,6 +28,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .. import cli
+from .. import copilot as cp
 from ..config import CONFIG_DIR
 from ..journal import Journal
 from ..news import load_news
@@ -82,6 +83,25 @@ class ResetReq(Model):
     what: Literal["kill", "daily-lock"]
     confirm: Literal["reset"]
     reason: Annotated[str, Field(min_length=3, max_length=200)]
+
+
+class ReplayReq(Model):
+    utc: datetime | None = None
+    reset_ledger: bool = False
+
+
+class FillReq(Model):
+    ticket_id: Annotated[str, Field(min_length=3, max_length=120)]
+    lots: Annotated[float, Field(gt=0, le=100)]
+    entry: Annotated[float, Field(gt=0)]
+    stop: Annotated[float, Field(gt=0)] | None = None
+    note: Annotated[str, Field(max_length=200)] = ""
+
+
+class CloseReq(Model):
+    ticket_id: Annotated[str, Field(min_length=3, max_length=120)]
+    exit: Annotated[float, Field(gt=0)]
+    note: Annotated[str, Field(max_length=200)] = ""
 
 
 class ConfigReq(Model):
@@ -259,6 +279,84 @@ def create_app(journal: str | None = None, trades_dir: Path = rb.TRADES, data_di
         if rc == 2:
             raise HTTPException(409, err.getvalue().strip() or "the engine looks alive: stop it first")
         return {"ok": rc == 0, "message": (out.getvalue() + err.getvalue()).strip()}
+
+    # ---- co-pilot (alert only: tickets for manual execution; nothing here can place an order) ---------------
+    pilot = {"replay": datetime(2024, 12, 23, 7, 0, tzinfo=UTC)}           # replay clock (<= 2024: 2025+ sealed)
+    replay_journal = str(Path(jpath).with_name("copilot_replay.sqlite"))
+
+    def pilot_feed():
+        if os.environ.get("MSLE_COPILOT_FEED") == "mt5":                    # Windows + a logged-in terminal
+            import MetaTrader5 as mt5                                       # noqa: PLC0415
+            if not mt5.initialize():
+                raise HTTPException(503, f"MT5 not reachable: {mt5.last_error()}")
+            return cp.MT5Feed(mt5), J()
+        return cp.ReplayFeed(data_dir, pilot["replay"]), Journal(replay_journal)
+
+    def pilot_state():
+        feed, j = pilot_feed()
+        try:
+            profile = cp.load_profile(config_dir / "account_profile.json")
+            strats = cp.load_strategies(config_dir / "strategies.json")
+        except (ValueError, ValidationError, FileNotFoundError) as e:
+            raise HTTPException(422, f"co-pilot config: {e}") from e
+        try:
+            news = load_news(config_dir / "news_blackout.json")
+        except Exception:                                                   # shown as no calendar, never fatal
+            news = None
+        ev = [e for e in j.events() if e["kind"].startswith("copilot_")]
+        snap = cp.snapshot(profile, strats, feed, ev, "replay" if isinstance(feed, cp.ReplayFeed) else news)
+        seen = {e["ticket_id"] for e in ev if e["kind"] == "copilot_ticket"}
+        for t in snap["tickets"]:
+            if t["id"] not in seen:
+                j.log(datetime.fromtimestamp(feed.now(), UTC), "copilot_ticket", ticket_id=t["id"], ticket=t)
+        snap["feed"] = "replay" if isinstance(feed, cp.ReplayFeed) else "mt5"
+        snap["replay_utc"] = pilot["replay"].isoformat() if snap["feed"] == "replay" else None
+        return snap, feed, j, ev
+
+    @app.get("/api/copilot")
+    def copilot():
+        return jsafe(guarded(lambda: pilot_state()[0]))
+
+    @app.post("/api/copilot/replay")
+    def copilot_replay(req: ReplayReq):
+        if req.utc is not None:
+            t = req.utc if req.utc.tzinfo else req.utc.replace(tzinfo=UTC)
+            guarded(rb.check_open, t)
+            pilot["replay"] = t.astimezone(UTC)
+        if req.reset_ledger:
+            j = Journal(replay_journal)
+            j.db.execute("DELETE FROM events WHERE kind LIKE 'copilot_%'")
+        return {"replay_utc": pilot["replay"].isoformat()}
+
+    def find_ticket(ev, tid):
+        return next((e["ticket"] for e in ev if e["kind"] == "copilot_ticket" and e["ticket_id"] == tid), None)
+
+    @app.post("/api/copilot/fill")
+    def copilot_fill(req: FillReq):
+        _, feed, j, ev = pilot_state()
+        t = find_ticket(j.events("copilot_ticket"), req.ticket_id)
+        if t is None:
+            raise HTTPException(404, "no such ticket")
+        if any(e["kind"] == "copilot_fill" and e["ticket_id"] == req.ticket_id for e in ev):
+            raise HTTPException(409, "already logged as executed")
+        if t["action"] == "exit":
+            raise HTTPException(422, "an exit ticket: log the close on the open position instead")
+        j.log(datetime.fromtimestamp(feed.now(), UTC), "copilot_fill", ticket_id=req.ticket_id, strategy=t["strategy"],
+              symbol=t["symbol"], side=t["side"], lots=req.lots, entry=req.entry,
+              stop=req.stop if req.stop is not None else t["stop"], contract_size=t["contract_size"],
+              ticket_entry=t["entry"], ticket_lots=t["lots"], note=req.note, source="operator (manual MT5 fill)")
+        return {"ok": True}
+
+    @app.post("/api/copilot/close")
+    def copilot_close(req: CloseReq):
+        _, feed, j, ev = pilot_state()
+        f = cp.ledger(ev)[0].get(req.ticket_id)
+        if f is None:
+            raise HTTPException(404, "no open logged fill with that ticket id")
+        pnl = cp.pnl_usd(f["side"], f["entry"], req.exit, f["lots"], f["contract_size"])
+        j.log(datetime.fromtimestamp(feed.now(), UTC), "copilot_close", ticket_id=req.ticket_id, exit=req.exit,
+              pnl=pnl, note=req.note, source="operator (manual MT5 close)")
+        return {"ok": True, "pnl": pnl}
 
     # ---- data ---------------------------------------------------------------------------
     @app.get("/api/ingest")

@@ -9,7 +9,9 @@ from .models import Fill, OrderIntent
 
 class Executor:
     def __init__(self, broker: m.Broker, journal: Journal, symbol: str, magic: int,
-                 deviation_points: int = 30, retries: int = 3, filling: int = m.ORDER_FILLING_IOC):
+                 deviation_points: int = 30, retries: int = 3, filling: int = m.ORDER_FILLING_IOC,
+                 alert_only: bool = False):
+        self.alert_only = alert_only           # copilot_alert_only: this executor never sends anything
         self.b, self.j = broker, journal
         self.symbol, self.magic = symbol, magic
         self.deviation, self.retries, self.filling = deviation_points, retries, filling
@@ -26,7 +28,13 @@ class Executor:
                    signal_price=f.signal_price, fill_price=f.fill_price, slippage=f.slippage, sl=f.sl, tp=f.tp)
         return f
 
+    def _refuse(self, now, what):
+        self.j.log(now, "exec_refused", reason=f"execution_mode copilot_alert_only: {what} not sent")
+        raise PermissionError("execution_mode is copilot_alert_only: automated orders are disabled")
+
     def send(self, it: OrderIntent, volume: float, now: datetime) -> Fill | None:
+        if self.alert_only:
+            self._refuse(now, f"order for intent {it.id}")
         if self._find(it.id):
             self.j.log(now, "exec_error", intent=it.id, reason="duplicate intent id: position already exists")
             return None
@@ -65,6 +73,8 @@ class Executor:
     def flatten_all(self, now: datetime) -> int:
         """One pass: close every position on the symbol at market and delete pending orders.
         Returns how many positions remain; the gatekeeper calls again until it is 0."""
+        if self.alert_only:
+            self._refuse(now, "flatten")
         for o in self.b.orders_get(symbol=self.symbol) or ():
             self.b.order_send({"action": m.TRADE_ACTION_REMOVE, "order": o.ticket})
         for p in self._positions():

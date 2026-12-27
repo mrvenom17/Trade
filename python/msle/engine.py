@@ -318,6 +318,10 @@ def main(argv=None):
     ap.add_argument("--poll", type=float, default=0.25, help="seconds between passes")
     ap.add_argument("--no-telegram", action="store_true")
     args = ap.parse_args(argv)
+    from .copilot import load_profile                              # noqa: PLC0415
+    if args.broker == "mt5" and load_profile().execution_mode == "copilot_alert_only":
+        raise SystemExit("config/account_profile.json execution_mode is copilot_alert_only: the engine never sends "
+                         "orders to this account. Use the dashboard co-pilot (Live Engine tab) and execute in MT5.")
     load_env()
     risk, session = load_risk(), load_session()
     news: NewsCalendar = load_news(args.news)

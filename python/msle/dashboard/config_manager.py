@@ -3,8 +3,11 @@
   risk_limits    only risk_per_trade_pct, max_spread_points, spread_median_mult (the rest stays as on disk);
                  the merged file must also pass msle.config.load_risk's own checks.
   news_blackout  the whole file (pydantic schema below), and it must load with msle.news.load_news.
-  strategies     config/strategies.json: which rules are switched on. The engine runs NullStrategy today; this
-                 is the operator's selection for when a strategy is wired in.
+  strategies     config/strategies.json: per-strategy live parameters for the co-pilot (msle.copilot.StrategiesFile:
+                 symbol, contract size, lot step, risk %, spread cap, ATR / trigger / stop multiples, ET windows,
+                 catastrophe stop); only rules with a live signal can be enabled.
+  account_profile  config/account_profile.json: the account's rules (msle.copilot.AccountProfile; default
+                 Alpha Capital Direct $2,500). execution_mode can only be "copilot_alert_only".
 
 A write goes to a temp file in the same folder, is fsynced and os.replace()d over the old one (no torn file).
 The previous version is copied to data/config_history/<name>.<UTC stamp>.json and a unified diff is appended to
@@ -23,13 +26,14 @@ from typing import Annotated
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from ..config import CONFIG_DIR, load_risk
+from ..copilot import KNOWN, AccountProfile
+from ..copilot import StrategiesFile as CopilotStrategies
 from ..news import load_news
 
 ROOT = CONFIG_DIR.parent
 HISTORY = ROOT / "data" / "config_history"
 AUDIT = ROOT / "data" / "config_audit.jsonl"
-STRATEGY_NAMES = ("xau_ny_mom", "nas100_open_mom", "usdjpy_brk_long", "eurusd_fade_short", "wti_sma_short",
-                  "xau_ny_typ_mom", "usdjpy_lon_trend_mom", "nas100_follow_usdjpy", "noise_area")
+STRATEGY_NAMES = KNOWN
 
 
 class Strict(BaseModel):
@@ -64,18 +68,8 @@ class NewsFile(Strict):
     events: Annotated[list[NewsEvent], Field(max_length=2000)]
 
 
-class StrategiesFile(Strict):
-    active: dict[str, bool]
-
-    @field_validator("active")
-    @classmethod
-    def _known(cls, v: dict) -> dict:
-        if bad := sorted(set(v) - set(STRATEGY_NAMES)):
-            raise ValueError(f"unknown strategies {bad}; known: {list(STRATEGY_NAMES)}")
-        return v
-
-
-FILES = {"risk_limits": "risk_limits.json", "news_blackout": "news_blackout.json", "strategies": "strategies.json"}
+FILES = {"risk_limits": "risk_limits.json", "news_blackout": "news_blackout.json", "strategies": "strategies.json",
+         "account_profile": "account_profile.json"}
 
 
 class ConfigManager:
@@ -89,8 +83,8 @@ class ConfigManager:
 
     def read(self, name: str) -> dict:
         p = self.path(name)
-        if name == "strategies" and not p.exists():
-            return {"active": {s: False for s in STRATEGY_NAMES}}
+        if name == "account_profile" and not p.exists():
+            return AccountProfile().model_dump()
         return json.loads(p.read_text())
 
     def validate(self, name: str, patch: dict) -> dict:
@@ -102,8 +96,10 @@ class ConfigManager:
         elif name == "news_blackout":
             new = json.loads(NewsFile.model_validate(patch).model_dump_json())
             self._check_with(new, lambda p: load_news(p))
+        elif name == "account_profile":
+            new = AccountProfile.model_validate(patch).model_dump()
         else:
-            new = StrategiesFile.model_validate(patch).model_dump()
+            new = json.loads(CopilotStrategies.model_validate(patch).model_dump_json())
         return new
 
     def _check_with(self, doc: dict, loader):

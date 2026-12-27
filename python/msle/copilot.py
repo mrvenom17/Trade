@@ -1,0 +1,398 @@
+"""Manual-execution co-pilot (execution_mode "copilot_alert_only"): computes signals, lot sizes, stops and the
+account's rule checks, and turns them into trade tickets for the operator, who places every order by hand in MT5.
+Nothing here can send an order: the feeds expose read-only calls, and there is no order code in this module
+(tests/test_copilot.py checks the source). The live engine refuses to run against real MT5 in this mode.
+
+Config (validated here, edited from the dashboard through config_manager):
+  config/account_profile.json   account rules (default: Alpha Capital Direct $2,500)
+  config/strategies.json        per-strategy live parameters (only rules with a live signal can be enabled)
+Ledger: without a readable MT5 account the balance is the profile balance + the P&L of fills the operator logged
+(journal events copilot_fill / copilot_close). Day = daily_reset_utc to daily_reset_utc.
+"""
+import json
+import re
+from datetime import UTC, datetime, time, timedelta
+from pathlib import Path
+from typing import Annotated, Literal
+
+import numpy as np
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from .config import CONFIG_DIR
+from .features import NY
+from .strategies import atr_rules
+
+SEAL = datetime(2025, 1, 1, tzinfo=UTC)
+HHMM = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+LIVE_RULES = tuple(atr_rules.KIND)                     # rules with a live signal
+KNOWN = ("xau_ny_mom", "nas100_open_mom", "usdjpy_brk_long", "eurusd_fade_short", "wti_sma_short",
+         "xau_ny_typ_mom", "usdjpy_lon_trend_mom", "nas100_follow_usdjpy", "noise_area")
+
+
+class Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+def _hhmm(v):
+    if v is not None and not HHMM.match(v):
+        raise ValueError(f"{v!r}: time must be HH:MM (24 h)")
+    return v
+
+
+Pct = Annotated[float, Field(gt=0, le=50)]
+
+
+class AccountProfile(Strict):
+    name: Annotated[str, Field(min_length=1, max_length=80)] = "Alpha Capital Direct $2,500"
+    balance: Annotated[float, Field(gt=0, le=10_000_000)] = 2500.0
+    daily_loss_pct: Pct = 3.0
+    daily_reset_utc: str = "22:01"
+    trailing_dd_pct: Pct = 5.0
+    trailing_lock_at_start: bool = True
+    max_risk_per_asset_pct: Pct = 1.0
+    per_asset_safety_usd: Annotated[float, Field(gt=0)] = 22.0
+    asset_reopen_cooldown_min: Annotated[int, Field(ge=0, le=240)] = 10
+    consistency_best_day_pct: Annotated[float, Field(gt=0, le=100)] = 15.0
+    payout_buffer_pct: Annotated[float, Field(ge=0, le=50)] = 3.0
+    payout_min_profit_pct: Annotated[float, Field(ge=0, le=50)] = 1.0
+    max_lot_per_position: Annotated[float, Field(gt=0, le=100)] = 1.25
+    news_blackout_min: Annotated[int, Field(ge=0, le=120)] = 5
+    no_weekend_holds: bool = True
+    inactivity_days: Annotated[int, Field(ge=1, le=365)] = 30
+    execution_mode: Literal["copilot_alert_only"] = "copilot_alert_only"     # the only mode: no automated orders
+
+    @field_validator("daily_reset_utc")
+    @classmethod
+    def _reset(cls, v):
+        return _hhmm(v)
+
+    @model_validator(mode="after")
+    def _caps(self):
+        cap = self.balance * self.max_risk_per_asset_pct / 100
+        if self.per_asset_safety_usd > cap:
+            raise ValueError(f"per_asset_safety_usd {self.per_asset_safety_usd} is above the per-asset cap ${cap:.2f}")
+        if self.daily_loss_pct >= self.trailing_dd_pct + 50:
+            raise ValueError("daily_loss_pct looks wrong")
+        return self
+
+
+class StrategyParams(Strict):
+    enabled: bool = False
+    symbol: Annotated[str, Field(pattern=r"^[A-Za-z0-9._#-]{2,20}$")]
+    contract_size: Annotated[float, Field(gt=0, le=1_000_000)]
+    point: Annotated[float, Field(gt=0, le=10)]
+    min_lot: Annotated[float, Field(gt=0, le=100)] = 0.01
+    lot_step: Annotated[float, Field(gt=0, le=100)] = 0.01
+    risk_pct: Annotated[float, Field(ge=0.05, le=1.0)] = 0.25
+    max_spread_pts: Annotated[float, Field(gt=0, le=100_000)]
+    atr_period: Annotated[int, Field(ge=2, le=100)] = 14
+    trigger_atr_mult: Annotated[float, Field(ge=0, le=5)] = 0.2
+    stop_atr_mult: Annotated[float, Field(gt=0, le=5)] = 0.5
+    ref_time_et: str | None = None
+    entry_window_et: tuple[str, str]
+    exit_time_et: str
+    catastrophe_stop_r: Annotated[float, Field(ge=0.5, le=5)] | None = None
+
+    @field_validator("ref_time_et", "exit_time_et")
+    @classmethod
+    def _times(cls, v):
+        return _hhmm(v)
+
+    @field_validator("entry_window_et")
+    @classmethod
+    def _w(cls, v):
+        for x in v:
+            _hhmm(x)
+        return v
+
+
+class StrategiesFile(Strict):
+    strategies: dict[str, StrategyParams]
+
+    @field_validator("strategies")
+    @classmethod
+    def _known(cls, v):
+        if bad := sorted(set(v) - set(KNOWN)):
+            raise ValueError(f"unknown strategies {bad}; known: {list(KNOWN)}")
+        if bad := sorted(k for k, s in v.items() if s.enabled and k not in LIVE_RULES):
+            raise ValueError(f"{bad} have no live signal yet; only {list(LIVE_RULES)} can be enabled")
+        for k, s in v.items():
+            if atr_rules.KIND.get(k) in ("momentum", "fade") and not s.ref_time_et:
+                raise ValueError(f"{k}: ref_time_et is required")
+            if k == "noise_area" and s.catastrophe_stop_r is None:
+                raise ValueError("noise_area: catastrophe_stop_r is required")
+        return v
+
+
+def load_profile(path: Path = CONFIG_DIR / "account_profile.json") -> AccountProfile:
+    return AccountProfile.model_validate(json.loads(Path(path).read_text()))
+
+
+def load_strategies(path: Path = CONFIG_DIR / "strategies.json") -> StrategiesFile:
+    return StrategiesFile.model_validate(json.loads(Path(path).read_text()))
+
+
+# ---- sizing ------------------------------------------------------------------------------------------------
+def lots_for(target_usd, risk_1lot_usd, min_lot=0.01, step=0.01, max_lot=1.25, safety_usd=22.0):
+    """(lots, note). Rounds down to the step (never above the target); below min_lot it takes min_lot only if that
+    risks <= safety_usd (a min-lot overshoot of the target), else 0 = skip."""
+    if not risk_1lot_usd or risk_1lot_usd <= 0 or not np.isfinite(risk_1lot_usd):
+        return 0.0, "no stop distance"
+    raw = min(np.floor(target_usd / risk_1lot_usd / step + 1e-9) * step, max_lot)
+    raw = np.floor(raw / step + 1e-9) * step
+    if raw >= min_lot - 1e-12:
+        return round(float(raw), 8), f"{raw:.2f} lot = ${raw * risk_1lot_usd:.2f} (target ${target_usd:.2f})"
+    if min_lot * risk_1lot_usd <= safety_usd:
+        return float(min_lot), (f"min lot {min_lot:.2f} = ${min_lot * risk_1lot_usd:.2f}, above the "
+                                f"${target_usd:.2f} target (min-lot overshoot)")
+    return 0.0, f"min lot {min_lot:.2f} risks ${min_lot * risk_1lot_usd:.2f} > ${safety_usd:.2f} safety cap: skip"
+
+
+# ---- account -----------------------------------------------------------------------------------------------
+def reset_s(profile) -> int:
+    h, m = map(int, profile.daily_reset_utc.split(":"))
+    return h * 3600 + m * 60
+
+
+def day_key(t, profile) -> int:
+    return (int(t) - reset_s(profile)) // 86400
+
+
+def ledger(events: list[dict]) -> tuple[dict, list]:
+    """(open fills by ticket id, closed [(t, pnl, symbol)]) from journal events copilot_fill / copilot_close."""
+    fills = {e["ticket_id"]: e for e in events if e["kind"] == "copilot_fill"}
+    closed = []
+    for e in events:
+        if e["kind"] == "copilot_close" and e["ticket_id"] in fills:
+            closed.append((datetime.fromisoformat(e["ts"]).timestamp(), e["pnl"], fills[e["ticket_id"]]["symbol"]))
+    shut = {e["ticket_id"] for e in events if e["kind"] == "copilot_close"}
+    return {k: v for k, v in fills.items() if k not in shut}, closed
+
+
+def pnl_usd(side, entry, exit_, lots, contract) -> float:
+    return float((exit_ - entry) * side * lots * contract)
+
+
+def account(profile: AccountProfile, events: list[dict], quotes: dict, now: float, mt5: dict | None = None) -> dict:
+    start = profile.balance
+    open_, closed = ledger(events)
+    closed.sort()
+    bal = start + sum(p for _, p, _ in closed)
+    run, hwm = start, start
+    for _, p, _ in closed:
+        run += p
+        hwm = max(hwm, run)
+    if mt5:                                             # a readable MT5 account wins over the manual ledger
+        bal, hwm = mt5["balance"], max(hwm, mt5["balance"])
+    today = day_key(now, profile)
+    daily: dict[int, float] = {}
+    for t, p, _ in closed:
+        daily[day_key(t, profile)] = daily.get(day_key(t, profile), 0.0) + p
+    day_start = bal - daily.get(today, 0.0)
+    floating, per_asset = 0.0, {}
+    for f in open_.values():
+        q = quotes.get(f["symbol"])
+        px = (q["bid"] if f["side"] > 0 else q["ask"]) if q else f["entry"]
+        fl = pnl_usd(f["side"], f["entry"], px, f["lots"], f["contract_size"])
+        floating += fl
+        a = per_asset.setdefault(f["symbol"], {"open_risk_usd": 0.0, "floating_usd": 0.0, "positions": 0})
+        a["open_risk_usd"] += abs(f["entry"] - f["stop"]) * f["lots"] * f["contract_size"] if f.get("stop") else 0.0
+        a["floating_usd"] += fl
+        a["positions"] += 1
+    equity = mt5["equity"] if mt5 else bal + floating
+    trail = hwm - start * profile.trailing_dd_pct / 100
+    if profile.trailing_lock_at_start:
+        trail = min(trail, start)
+    daily_floor = day_start - start * profile.daily_loss_pct / 100
+    total = bal - start
+    prev_total = total - daily.get(today, 0.0)
+    best = max(daily.values(), default=0.0)
+    c = profile.consistency_best_day_pct / 100
+    max_today = c * prev_total / (1 - c) if prev_total > 0 else 0.0
+    target = start * (profile.payout_buffer_pct + profile.payout_min_profit_pct) / 100
+    nxt = (today + 1) * 86400 + reset_s(profile)
+    last_fill = max((datetime.fromisoformat(e["ts"]).timestamp() for e in events if e["kind"] == "copilot_fill"),
+                    default=None)
+    cap = start * profile.max_risk_per_asset_pct / 100
+    return {"balance": bal, "equity": equity, "floating": floating, "hwm": hwm, "source": "mt5" if mt5 else "ledger",
+            "day_start": day_start, "daily_floor": daily_floor, "daily_room": equity - daily_floor,
+            "trail_floor": trail, "trail_room": equity - trail, "reset_utc": datetime.fromtimestamp(nxt, UTC).isoformat(),
+            "reset_in_s": nxt - now, "today_profit": daily.get(today, 0.0), "best_day": best, "total_profit": total,
+            "best_day_share": best / total if total > 0 else None, "consistency_pct": profile.consistency_best_day_pct,
+            "max_safe_profit_today": max(0.0, max_today - daily.get(today, 0.0)),
+            "payout_target": target, "payout_progress": total / target if target else None,
+            "payout_eligible": total >= target and (best <= c * total),
+            "per_asset": per_asset, "per_asset_cap": cap, "open_positions": len(open_),
+            "days_since_fill": (now - last_fill) / 86400 if last_fill else None, "inactivity_days": profile.inactivity_days}
+
+
+# ---- tickets -----------------------------------------------------------------------------------------------
+def weekend_ok(exit_utc) -> bool:
+    """Exit before the Friday 17:00 ET close."""
+    if exit_utc is None:
+        return True
+    loc = datetime.fromtimestamp(exit_utc, UTC).astimezone(NY)
+    return loc.weekday() < 4 or (loc.weekday() == 4 and loc.time() < time(17)) or loc.weekday() == 6
+
+
+def ticket(sig: dict, p: StrategyParams, profile: AccountProfile, acct: dict, quote: dict | None, news_block,
+           events: list[dict], now: float) -> dict:
+    tid = f"{sig['strategy']}:{sig['t_signal']}:{sig['action']}"
+    t = {**sig, "id": tid, "contract_size": p.contract_size}
+    if sig["action"] == "exit":
+        t.update(checks=[{"name": "close the open position", "ok": True, "hard": False, "detail": "signal exit"}],
+                 approved=True, lots=None, risk_usd=None)
+        return t
+    risk_1lot = sig["stop_dist"] * p.contract_size
+    target = p.risk_pct / 100 * acct["balance"]
+    lots, note = lots_for(target, risk_1lot, p.min_lot, p.lot_step, profile.max_lot_per_position,
+                          profile.per_asset_safety_usd)
+    risk = lots * risk_1lot
+    cap = acct["per_asset_cap"]
+    asset = acct["per_asset"].get(p.symbol, {"open_risk_usd": 0.0})
+    win = profile.asset_reopen_cooldown_min * 60
+    recent = sum(abs(e["entry"] - e["stop"]) * e["lots"] * e["contract_size"] for e in events
+                 if e["kind"] == "copilot_fill" and e["symbol"] == p.symbol and e["side"] == sig["side"] and e.get("stop")
+                 and now - datetime.fromisoformat(e["ts"]).timestamp() <= win)
+    spread = (quote["ask"] - quote["bid"]) / p.point if quote else None
+    ck = [("entry window", now <= sig["act_by_utc"], True,
+           f"act by {datetime.fromtimestamp(sig['act_by_utc'], UTC).astimezone(NY):%H:%M} ET"),
+          (("news ±%d min" % profile.news_blackout_min, not news_block, True, news_block or "clear") if news_block != "replay"
+           else ("news ±%d min" % profile.news_blackout_min, False, False, "replay: no historical calendar, check it yourself")),
+          ("spread", spread is not None and spread <= p.max_spread_pts, True,
+           f"{spread:.0f} / {p.max_spread_pts:.0f} pts" if spread is not None else "no quote"),
+          ("lot step", lots > 0, True, note),
+          ("max lot", lots <= profile.max_lot_per_position, True, f"{lots:.2f} / {profile.max_lot_per_position:.2f}"),
+          (f"per-asset ${cap:.0f}", asset["open_risk_usd"] + risk <= cap, True,
+           f"open ${asset['open_risk_usd']:.2f} + ${risk:.2f} / ${cap:.2f}"),
+          (f"{profile.asset_reopen_cooldown_min}-min same asset + side", recent + risk <= cap, True,
+           f"${recent:.2f} + ${risk:.2f} / ${cap:.2f}"),
+          ("daily loss room", acct["equity"] - risk >= acct["daily_floor"], True,
+           f"equity ${acct['equity']:.2f} - ${risk:.2f} vs floor ${acct['daily_floor']:.2f}"),
+          ("trailing room", acct["equity"] - risk >= acct["trail_floor"], True,
+           f"floor ${acct['trail_floor']:.2f}"),
+          ("no weekend hold", weekend_ok(sig["exit_utc"]) or not profile.no_weekend_holds, True, "exit before Fri 17:00 ET"),
+          ("consistency", acct["max_safe_profit_today"] > 0 or acct["total_profit"] <= 0, False,
+           f"max safe profit left today ${acct['max_safe_profit_today']:.2f}" if acct["total_profit"] - acct["today_profit"] > 0
+           else f"no banked profit yet: best day <= {profile.consistency_best_day_pct:g}% of total applies at payout")]
+    t.update(lots=lots, risk_usd=risk, target_usd=target, spread_pts=spread,
+             checks=[{"name": n, "ok": bool(ok), "hard": hard, "detail": d} for n, ok, hard, d in ck])
+    t["approved"] = all(c["ok"] for c in t["checks"] if c["hard"])
+    return t
+
+
+# ---- feeds (read-only) -------------------------------------------------------------------------------------
+class ReplayFeed:
+    """Mock feed: the research M1 Parquet replayed at a chosen UTC time (2025+ refused: sealed holdout).
+    Only bars that have opened by `t` are seen; the bar opening in the last minute shows only its open."""
+    ALIAS = {"US100": "USATECHIDXUSD", "NAS100": "USATECHIDXUSD", "USTEC": "USATECHIDXUSD"}
+    FIXED_SPREAD = {"XAUUSD": 0.25, "EURUSD": 0.15e-4}             # bid-only history, as the research
+
+    def __init__(self, data_dir: Path, t: datetime):
+        if t >= SEAL:
+            raise ValueError("2025-2026 is the sealed holdout: replay time must be before 2025-01-01")
+        self.dir, self.t = Path(data_dir), int(t.timestamp())
+        self._bars: dict[str, dict] = {}
+
+    def bars(self, symbol: str, days: int = 30) -> dict | None:
+        if symbol in self._bars:
+            return self._bars[symbol]
+        import polars as pl                                                    # noqa: PLC0415
+        sym = self.ALIAS.get(symbol.upper(), symbol.upper())
+        y0, y1 = datetime.fromtimestamp(self.t - days * 86400, UTC).year, datetime.fromtimestamp(self.t, UTC).year
+        paths = [self.dir / f"{sym.lower()}_m1_{y}.parquet" for y in range(y0, y1 + 1)]
+        if not all(p.exists() for p in paths):
+            return None
+        lo, hi = datetime.fromtimestamp(self.t - days * 86400, UTC), datetime.fromtimestamp(self.t, UTC)
+        m1 = pl.scan_parquet(paths).filter((pl.col("ts") >= lo) & (pl.col("ts") <= hi)).collect().sort("ts")
+        if not m1.height:
+            return None
+        b = {"ts": m1["ts"].dt.epoch("s").to_numpy().astype(np.int64), "volume": m1["volume"].to_numpy().astype(float)}
+        for x in "ohlc":
+            b[f"bid_{x}"] = m1[f"bid_{x}"].to_numpy().astype(float)
+            ask = m1[f"ask_{x}"].to_numpy().astype(float) if m1[f"ask_{x}"].null_count() == 0 else None
+            b[f"ask_{x}"] = ask if ask is not None else b[f"bid_{x}"] + self.FIXED_SPREAD.get(sym, 0.0)
+        live = b["ts"] + 60 > self.t                                           # still forming: only its open
+        for s in ("bid", "ask"):
+            for x in "hlc":
+                b[f"{s}_{x}"][live] = b[f"{s}_o"][live]
+        self._bars[symbol] = b
+        return b
+
+    def quote(self, symbol: str) -> dict | None:
+        b = self.bars(symbol)
+        return {"bid": float(b["bid_c"][-1]), "ask": float(b["ask_c"][-1])} if b is not None and len(b["ts"]) else None
+
+    def account(self):
+        return None
+
+    def now(self) -> float:
+        return float(self.t)
+
+
+class MT5Feed:
+    """Read-only view of a logged-in MetaTrader5 terminal: rates, ticks, account. It holds the module privately
+    and exposes no order call. ponytail: M1 rates carry bid OHLC + spread; ask = bid + spread x point."""
+
+    def __init__(self, mt5_module):
+        self.__mt5 = mt5_module
+
+    def bars(self, symbol: str, days: int = 30) -> dict | None:
+        mt = self.__mt5
+        now = datetime.now(UTC)
+        r = mt.copy_rates_range(symbol, mt.TIMEFRAME_M1, now - timedelta(days=days), now)
+        info = mt.symbol_info(symbol)
+        if r is None or not len(r) or info is None:
+            return None
+        b = {"ts": np.asarray(r["time"], dtype=np.int64), "volume": np.asarray(r["tick_volume"], dtype=float)}
+        sp = np.asarray(r["spread"], dtype=float) * info.point
+        for x, k in zip("ohlc", ("open", "high", "low", "close")):
+            b[f"bid_{x}"] = np.asarray(r[k], dtype=float)
+            b[f"ask_{x}"] = b[f"bid_{x}"] + sp
+        return b
+
+    def quote(self, symbol: str) -> dict | None:
+        t = self.__mt5.symbol_info_tick(symbol)
+        return {"bid": t.bid, "ask": t.ask} if t else None
+
+    def account(self) -> dict | None:
+        a = self.__mt5.account_info()
+        return {"balance": a.balance, "equity": a.equity} if a else None
+
+    def now(self) -> float:
+        return datetime.now(UTC).timestamp()
+
+
+# ---- one pass ----------------------------------------------------------------------------------------------
+def snapshot(profile: AccountProfile, strats: StrategiesFile, feed, events: list[dict], news) -> dict:
+    """Account view + this moment's tickets (one per enabled strategy with a signal due)."""
+    now = feed.now()
+    enabled = {k: s for k, s in strats.strategies.items() if s.enabled}
+    quotes = {s.symbol: q for s in enabled.values() if (q := feed.quote(s.symbol))}
+    acct = account(profile, events, quotes, now, feed.account())
+    tickets, errors = [], []
+    nb = "replay" if news == "replay" else news.blocked(datetime.fromtimestamp(now, UTC)) if news else None
+    for k, p in enabled.items():
+        b = feed.bars(p.symbol)
+        if b is None:
+            errors.append(f"{k}: no bars for {p.symbol}")
+            continue
+        sig = atr_rules.signal(k, p.model_dump(), b, now)
+        if sig:
+            tickets.append(ticket(sig, p, profile, acct, quotes.get(p.symbol), nb, events, now))
+    filled = {e["ticket_id"] for e in events if e["kind"] == "copilot_fill"}
+    closed = {e["ticket_id"] for e in events if e["kind"] == "copilot_close"}
+    for t in tickets:
+        t["status"] = ("closed" if t["id"] in closed else "executed" if t["id"] in filled
+                       else "expired" if now > t["act_by_utc"] else "pending")
+    return {"now_utc": datetime.fromtimestamp(now, UTC).isoformat(), "mode": profile.execution_mode,
+            "profile": profile.model_dump(), "account": acct, "tickets": tickets, "errors": errors,
+            "news": {"blocked": None if nb == "replay" else nb, "replay": nb == "replay",
+                     "next": None if nb == "replay" else _next_news(news, now)}, "open": ledger(events)[0]}
+
+
+def _next_news(news, now):
+    if not news:
+        return None
+    n = news.next_event(datetime.fromtimestamp(now, UTC))
+    return {"utc": n[0].isoformat(), "name": n[1], "in_s": n[0].timestamp() - now} if n else None
