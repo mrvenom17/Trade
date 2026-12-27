@@ -44,7 +44,9 @@ STREAMS = {"#1 XAU": ("five_market__xauusd__1_xau_ny_mom", "XAUUSD", None),
 BOOKS = {"lead B": ("#1 XAU", "#4 EUR", "NA US100"), "backup": ("#1 XAU", "#4 EUR", "#2 US100"),
          "EUR+NA": ("#4 EUR", "NA US100"), "EUR+#2": ("#4 EUR", "#2 US100"),
          "ALL7": ("#1 XAU", "#6 XAU", "#4 EUR", "#2 US100", "NA-band US100", "NA US100", "IVB-A US100"),
-         "NO_GOLD_5": ("#4 EUR", "#2 US100", "NA-band US100", "NA US100", "IVB-A US100")}
+         "NO_GOLD_5": ("#4 EUR", "#2 US100", "NA-band US100", "NA US100", "IVB-A US100"),
+         "NO_GOLD_3_NA": ("#4 EUR", "NA US100", "IVB-A US100"),
+         "NO_GOLD_3_OPEN": ("#4 EUR", "#2 US100", "IVB-A US100")}
 ASSETS = {"XAUUSD": "XAU", "EURUSD": "EUR", "USATECHIDXUSD": "US100"}
 CHAIN_S = 600                                                     # 10-minute same asset + side chain
 
@@ -407,17 +409,35 @@ def main():
                     "14.5,18 (run on each --books book, 0.25%% and 0.35%% risk, vs uncapped)")
     ap.add_argument("--matrix", action="store_true", help="ALL7 / NO_GOLD_5 risk x daily-cap matrix with the "
                     "per-asset $25 open-loss breach checked every minute, vs the EUR+#2 0.35%% + $18 leader")
+    ap.add_argument("--risks", default="0.10,0.15,0.20,0.25", help="--matrix risk %% list")
+    ap.add_argument("--mc", action="store_true", help="day-level Monte Carlo (the screens' 10,000-path circular "
+                    "block bootstrap) of --books at --risks, plus the EUR+#2 0.35%% leader; uncapped, fixed fractional")
     args = ap.parse_args()
     books = args.books.split(",")
+    risks = [float(x) for x in args.risks.split(",")]
     if unknown := set(books) - set(BOOKS):
         ap.error(f"unknown books {sorted(unknown)}")
     contract = {"XAUUSD": 100.0, "EURUSD": 100_000.0, "USATECHIDXUSD": args.us100_contract}
+    if args.mc:
+        from walk_forward import load_config                                   # noqa: PLC0415
+        promo = load_config()["promotion"]
+        pd.set_option("display.width", 260, "display.max_columns", 30, "display.float_format", "{:.3f}".format)
+        rows = []
+        for book, rps in [(b, risks) for b in books] + [("EUR+#2", [0.35])]:
+            tr = minute_paths(contract, BOOKS[book])
+            ss = [{"t_in": g["t_in"].to_numpy(), "t_out": g["t_out"].to_numpy(),
+                   "r": np.array([c[-1] for c in g["close"]]) / g["R1"].to_numpy()} for _, g in tr.groupby("name")]
+            for rp in rps:
+                rows.append({"risk_pct": rp, **fm.book_row(book, ss, [rp / 100] * len(ss), promo)})
+        print(f"== day-level Monte Carlo, 2020-2024, uncapped fixed fractional per 1R ({fm.MC_NOTE}) ==")
+        print(pd.DataFrame(rows).drop(columns="risk").to_string(index=False))
+        return
     if args.matrix:
         pd.set_option("display.width", 320, "display.max_columns", 40, "display.float_format", "{:.2f}".format)
-        trs = {b: minute_paths(contract, BOOKS[b]) for b in ("ALL7", "NO_GOLD_5", "EUR+#2")}
+        trs = {b: minute_paths(contract, BOOKS[b]) for b in dict.fromkeys(books + ["EUR+#2"])}
         rows, why = [], []
-        for book in ("ALL7", "NO_GOLD_5"):
-            for rp in (0.10, 0.15, 0.20, 0.25):
+        for book in books:
+            for rp in risks:
                 for cap in (np.inf, 14.5, 18.0):
                     r, b = matrix_row(trs[book], rp, cap, book)
                     rows.append(r)
@@ -432,7 +452,12 @@ def main():
         df = pd.DataFrame(rows)
         print(df.to_string(index=False))
         print("\n== which asset closed the account on a $25 breach (count of the 204 starts) ==")
-        print(pd.DataFrame(why).fillna(0).to_string(index=False))
+        w = pd.DataFrame(why).fillna(0)
+        print(w.to_string(index=False) if len(w.columns) > 3 else "no $25 per-asset breach in any cell")
+        df = pd.DataFrame(rows)
+        df.to_csv(OUT / f"alpha_direct_matrix_{'_'.join(books)}.csv", index=False)
+        if "ALL7" not in trs:
+            return
         print("\n== 0.01 min-lot distortion at $2,500 (trades per asset in ALL7, sized on $2,500) ==")
         t7 = trs["ALL7"]
         dist = []
@@ -443,7 +468,6 @@ def main():
                              "skipped_0.01>$22": int((lots == 0).sum()),
                              "median_actual_risk_%": np.median((lots * g["risk_1lot"].to_numpy())[lots > 0]) / START * 100})
         print(pd.DataFrame(dist).to_string(index=False))
-        df.to_csv(OUT / "alpha_direct_matrix.csv", index=False)
         return
     if args.profit_cap:
         caps = [np.inf] + [float(c) for c in args.profit_cap.split(",")]

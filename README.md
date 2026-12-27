@@ -326,6 +326,14 @@ Every book passes the Monte Carlo gate and stays far inside FundingPips' 4% dail
   - **ALL7** (#1, #6, #4, #2, NA band, NA band+VWAP, IVB A 2R): Gold caused all **98 of 98** $25 breaches across 204 starts × 12 cells. Even with a cap, the never-stopped 2020–2024 account hits $25 on Gold at least once.
   - **NO_GOLD_5** (the same set without #1 and #6): **0 breaches in all 12 cells** (0.10–0.25% risk × no cap / $14.50 / $18). The best cell, 0.25% with a $14.50 cap, has a median 152 days to payout.
   - Caveat: the NAS100 rules overlap heavily, so this is not yet a leader.
+- **De-duplicated books (`--mc`, `--matrix --books ... --risks ...`).** 2020–2024 book tuning is now stopped.
+  - The two extra NAS100 rules in NO_GOLD_5 add trades but no Sharpe: 1.86 against 1.87 for NO_GOLD_3_NA. That confirms they are duplicates.
+  - Frozen gold-free $2,500 candidates, each with a $14.50 daily cap, 100% payout-eligible and 0% breaches:
+    - **NO_GOLD_3_NA** (#4 + NA band+VWAP + IVB A 2R) at **0.25%**: MDD95 4.10%, peak US100 open loss $14.80, median 207 days to payout.
+    - **NO_GOLD_3_NA** at **0.30%**: MDD95 4.90%, peak US100 $17.80, 180 days.
+    - **NO_GOLD_3_OPEN** (#4 + #2 + IVB A 2R) at **0.25%**: MDD95 4.98%, peak US100 $17.56, 178 days, 301 trades a year.
+  - Rejected: NO_GOLD_3_OPEN at 0.30%, with a $24.75 uncapped peak and an MDD95 of 5.96%.
+  - IVB A 2R will not be added to the Co-Pilot until the USDJPY Track 3 run and the $2,500 three-asset test are done.
 
 ## Broker / prop-firm hosting
 
