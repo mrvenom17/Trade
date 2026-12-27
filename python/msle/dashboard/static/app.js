@@ -64,7 +64,7 @@ function shortLabel(s) {
   const r = RULES.find((x) => s.key.includes(x.id));
   if (r) return isBench(s) ? `${r.short.split(" ").slice(0, 2).join(" ")} Bench` : r.short;
   const pre = { nas100_noise_area: "NA", nas100_ib_ivb: "IB", usdjpy_gotobi: "Goto" }[(s.source || "").replace("_screen", "")] || s.symbol.slice(0, 3);
-  const words = s.label.replace(/\(.*?\)/g, "").replace(/,/g, "").split(/\s+/).filter(Boolean);
+  const words = s.label.replace(/\(.*?\)/g, "").replace(/^noise area /i, "").replace(/,/g, "").split(/\s+/).filter(Boolean);
   return `${pre} ${words.slice(0, 4).join(" ")}`.slice(0, 22);
 }
 

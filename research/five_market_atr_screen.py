@@ -1,6 +1,8 @@
 """Five locked intraday ATR rules, one per market, 2020-2024 only (2025+ refused). Rules only, no ML. Read-only.
 
     PYTHONPATH=python:research python research/five_market_atr_screen.py [--controls 500]
+    ... --portfolio        #1 + #4 (+ #6) book diagnostic
+    ... --nas-portfolio    #1 + #4 + NAS100 Noise-Area band+VWAP L/S (+ #2) book diagnostic (needs the NA export)
 
 Clock: America/New_York, DST-aware per day. NY day D runs 17:00 ET (D-1) -> 17:00 ET (D); "prev eve" = D-1.
 Daily ATR(14): daily mid OHLC on 17:00-17:00 NY days, TR = max(H, prevC) - min(L, prevC), ATR(D) = mean TR of the
@@ -49,6 +51,8 @@ and exit), long/short split, a same-direction time-only benchmark over the same 
 """
 import argparse
 import dataclasses
+import itertools
+import json
 from datetime import UTC, date, datetime, time, timedelta
 
 import numpy as np
@@ -355,25 +359,45 @@ def stream(name, data) -> dict:
 USD_SIGN = {"XAUUSD": -1, "EURUSD": -1, "USDJPY": 1}       # +1: a long position is long USD
 
 
+def artifact(key) -> dict:
+    """A screen's exported per-trade file (research/out/trades) as a stream (net R at its real costs)."""
+    df = pd.read_csv(OUT / "trades" / f"{key}.csv")
+    assert df["t_out"].max() < int(datetime(2025, 1, 1, tzinfo=UTC).timestamp()), "2025+ must stay sealed"
+    s = {k: df[k].to_numpy() for k in ("t_in", "t_out", "side", "r")}
+    return {**s, "day": trading_day_ids(s["t_in"]), "sym": json.loads((OUT / "trades" / f"{key}.json").read_text())["symbol"]}
+
+
+def per_day(s) -> dict:
+    """One row per NY day: summed R, first entry to last exit, the day's first side. ponytail: a stream that
+    trades several times a day (Noise-Area) is judged by its first side; per-trade-pair overlap if that matters."""
+    df = pd.DataFrame({k: s[k] for k in ("day", "t_in", "t_out", "side", "r")}).sort_values("t_in").groupby("day").agg(
+        t_in=("t_in", "min"), t_out=("t_out", "max"), side=("side", "first"), r=("r", "sum"))
+    return {"day": df.index.to_numpy(), **{k: df[k].to_numpy() for k in df}, "sym": s["sym"]}
+
+
 def pair(lx, x, ly, y):
     """Daily R correlation and same-time overlap of two rules' trades."""
+    x, y = per_day(x), per_day(y)
     days = np.union1d(x["day"], y["day"])
     rx, ry = (pd.Series(s["r"], index=s["day"]).groupby(level=0).sum().reindex(days, fill_value=0.0).to_numpy()
               for s in (x, y))
     both = np.intersect1d(x["day"], y["day"])
+    rho = np.corrcoef(rx, ry)[0, 1]
     print(f"\n{lx} vs {ly}: daily R correlation over the {len(days)} days with a trade in either: "
-          f"{np.corrcoef(rx, ry)[0, 1]:+.3f}; both traded on {len(both)} days")
+          f"{rho:+.3f}; both traded on {len(both)} days")
     if not len(both):
-        return
+        return rho
     pick = lambda s, k: pd.Series(s[k], index=s["day"]).loc[both].to_numpy()
     bx, by = pick(x, "r"), pick(y, "r")
     ov = np.maximum(pick(x, "t_in"), pick(y, "t_in")) < np.minimum(pick(x, "t_out"), pick(y, "t_out"))
     hours = (np.minimum(pick(x, "t_out"), pick(y, "t_out")) - np.maximum(pick(x, "t_in"), pick(y, "t_in")))[ov] / 3600
     if x["sym"] == y["sym"]:
         same, lab = pick(x, "side") == pick(y, "side"), ("same direction (stacked)", "opposite direction (hedged)")
-    else:
+    elif x["sym"] in USD_SIGN and y["sym"] in USD_SIGN:
         same = pick(x, "side") * USD_SIGN[x["sym"]] == pick(y, "side") * USD_SIGN[y["sym"]]
         lab = ("same USD side (stacked)", "opposite USD side (offsetting)")
+    else:
+        same, lab = pick(x, "side") == pick(y, "side"), ("same direction (both long / both short)", "opposite direction")
     print(f"  open at the same time on {ov.sum()} days (mean overlap {hours.mean() if ov.any() else 0:.1f} h); "
           f"same side on {(ov & same).sum()} of them")
     for name, m in (("all both-days", np.ones(len(both), bool)), ("overlapping", ov), (f"overlap, {lab[0]}", ov & same),
@@ -382,17 +406,20 @@ def pair(lx, x, ly, y):
             print(f"  {name:42s} n {m.sum():3d}  corr {np.corrcoef(bx[m], by[m])[0, 1]:+.3f}  mean R {lx} {bx[m].mean():+.3f}"
                   f"  {ly} {by[m].mean():+.3f}  sum {(bx[m] + by[m]).mean():+.3f}  both lost "
                   f"{((bx[m] < 0) & (by[m] < 0)).mean():.0%}  worst day sum {(bx[m] + by[m]).min():+.2f}R")
+    return rho
 
 
 def combine(streams, risk) -> dict:
     """Fixed-fractional portfolio: each trade risks `risk` of equity at its entry, P&L booked at its exit;
     positions of different rules may overlap. No daily cap / tilt (raw exposure). ponytail: realized equity
     only, no floating P&L (a stop bounds each trade at about -1R; gaps beyond it show in r)."""
-    ev = sorted((t_out, t_in, r) for s in streams for t_in, t_out, r in zip(s["t_in"], s["t_out"], s["r"]))
+    risks = np.broadcast_to(risk, len(streams))              # one risk for all, or one per stream
+    ev = sorted((t_out, t_in, k * r) for s, k in zip(streams, risks)
+                for t_in, t_out, r in zip(s["t_in"], s["t_out"], s["r"]))
     eq, pts, rets = 1.0, [], []
-    for t_out, t_in, r in ev:
-        rets.append(risk * r)
-        eq *= 1 + risk * r          # ponytail: sized on equity at exit, not entry; differs by < risk^2 per overlap
+    for t_out, t_in, rr in ev:
+        rets.append(rr)
+        eq *= 1 + rr          # ponytail: sized on equity at exit, not entry; differs by < risk^2 per overlap
         pts.append((t_out, eq))
     t, e = np.array([p[0] for p in pts]), np.array([p[1] for p in pts])
     day = trading_day_ids(t)
@@ -455,12 +482,56 @@ def portfolio(promo):
     df.to_csv(OUT / "five_market_portfolio.csv", index=False)
 
 
+def book_row(lab, ss, risks, promo) -> dict:
+    c = combine(ss, risks)
+    mc = simulate(c["rets"], trades_per_year(c["t"]), promo["mc_iterations"], promo["block_len"],
+                  promo["ruin_pct"], promo["mc_seed"])
+    ok, why = gate(mc, promo)
+    return {"book": lab, "risk_pct": " / ".join(f"{k * 100:.2f}" for k in risks), "trades_yr": trades_per_year(c["t"]),
+            "total_pct": c["total_pct"], "sharpe_ann": c["sharpe"], "worst_day_pct": c["worst_day_pct"],
+            "fp_4pct_daily": "ok" if c["worst_day_pct"] > -4 else "BREACH", "mdd_pct": c["mdd_pct"],
+            "mdd95": mc["mdd95_pct"], "ror": mc["ror"], "sharpe_p5": mc["sharpe_p5"],
+            "gate": "PASS" if ok else "fail: " + "; ".join(why)}
+
+
+def nas_portfolio(promo):
+    """Read-only: #1 + #4 with NAS100 Noise-Area band+VWAP L/S (its exported trades) and #2 nas100_open_mom,
+    2020-2024, rules unchanged. Noise-Area 1R = the 14-session daily std (no fixed stop)."""
+    data = {s: load(s) for s in ("XAUUSD", "EURUSD", "USATECHIDXUSD")}
+    S = {"#1": stream("1", data), "#4": stream("4", data), "NA": artifact("nas100_noise_area__band_vwap_l_s"),
+         "#2": stream("2", data)}
+    print(", ".join(f"{k} {len(v['r'])} trades on {len(np.unique(v['day']))} days ({v['r'].mean():+.3f}R)"
+                    for k, v in S.items()) + "   (NA = Noise-Area band+VWAP L/S, net of real spread)")
+    rho = {(a, b): pair(a, S[a], b, S[b]) for a, b in itertools.combinations(S, 2)}
+    print("\ndaily R correlation (days with a trade in either)")
+    print(pd.DataFrame([[1.0 if a == b else rho.get((a, b), rho.get((b, a))) for b in S] for a in S], index=list(S),
+                       columns=list(S)).to_string(float_format="{:+.3f}".format))
+    q = 0.0025
+    books = [("#1 + #4 (A)", ["#1", "#4"], [q, q]), ("NA alone", ["NA"], [q]), ("NA alone", ["NA"], [2 * q]),
+             ("#2 alone", ["#2"], [q]), ("#1 + #4 + NA (B)", ["#1", "#4", "NA"], [q, q, q]),
+             ("#1 + #4 + NA (B)", ["#1", "#4", "NA"], [q, q, 2 * q]), ("#1 + #4 + #2", ["#1", "#4", "#2"], [q, q, q]),
+             ("NA + #2", ["NA", "#2"], [2 * q, q]), ("#1 + #4 + NA + #2 (C)", ["#1", "#4", "NA", "#2"], [q, q, q, q]),
+             ("#1 + #4 + NA + #2 (C)", ["#1", "#4", "NA", "#2"], [q, q, 2 * q, q])]
+    df = pd.DataFrame([book_row(lab, [S[k] for k in ks], rs, promo) for lab, ks, rs in books])
+    pd.set_option("display.width", 260, "display.max_columns", 30, "display.float_format", "{:.3f}".format,
+                  "display.max_colwidth", 60)
+    print(f"\nportfolio (fixed fractional per 1R, overlapping positions allowed, no daily cap / tilt; MC: "
+          f"{promo['mc_iterations']:,} bootstrap paths of the per-trade returns, ruin = -{promo['ruin_pct']:.0f}%)")
+    print(df.to_string(index=False))
+    OUT.mkdir(parents=True, exist_ok=True)
+    df.to_csv(OUT / "five_market_nas_portfolio.csv", index=False)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--controls", type=int, default=500)
     ap.add_argument("--portfolio", action="store_true",
                     help="read-only #1 + #4 (+ #6) correlation / overlap / portfolio diagnostic")
+    ap.add_argument("--nas-portfolio", action="store_true",
+                    help="read-only #1 + #4 + NAS100 Noise-Area (+ #2) correlation / portfolio diagnostic")
     args = ap.parse_args()
+    if args.nas_portfolio:
+        return nas_portfolio(load_config()["promotion"])
     if args.portfolio:
         return portfolio(load_config()["promotion"])
     L = dataclasses.replace(load_risk(), overall_loss_pct=100.0)

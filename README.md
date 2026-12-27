@@ -239,6 +239,55 @@ USATECHIDXUSD BID+ASK. #6 `xau_ny_typ_mom` has run:
   FundingPips Master (funded) accounts.
 - **Not promoted.** The dashboard keeps #1 + #4 as the default book; #6 is listed but switched off.
 
+### Track 2: NAS100 verdict and five-market #2 (2026-12-27)
+
+The data: USATECHIDXUSD 2020–2024, full BID+ASK. 1,710,988 M1 bars, 0 bad bars, $0 commission. 2025–2026 stay sealed.
+
+- **Noise-Area band+VWAP L/S (`nas100_noise_area.py`): PASS.**
+  - Fixed 0.5% risk per 1R, where 1R is the 14-session daily std (there is no hard stop).
+  - 1,091 trades, +0.040R, t 2.90, PF 1.30, 5 of 5 positive years.
+  - Monte Carlo: MDD95 4.54%, risk of ruin 0.000, Sharpe p5 0.78.
+  - Under cost stress it makes +0.036R at 1.5× the spread and +0.023R with an extra 1 bp per side.
+  - All four Noise-Area variants pass at fixed 0.5% (t 2.75–3.42), so the result does not depend on which variant was picked.
+  - Long-only: 558 trades, +0.054R, t 3.42, 4 of 5 years. L/S longs make +0.054R and shorts +0.025R.
+  - Vol-target sizing fails every variant (MDD95 13.6–17.7%).
+  - The worst trade was −1.33R and the worst day −2.61R.
+- **IVB A long buy-stop, opposite-side stop (`nas100_ib_ivb_screen.py`): runner-up, not promoted.**
+  - 748 trades. At 1R: +0.079R, t 2.44, 5 of 5 years. At 2R: +0.096R, t 2.47, 4 of 5 years.
+  - Random-direction p is 0.002, but the multiple-testing q is 0.067 across the 18 rows, which misses 0.05.
+  - The mid-range-stop versions lose.
+- **IB25 (Dan Cooke) limit fade: retired.** −0.038R, t −0.86, 1 of 5 positive years; the VWAP filter changes nothing.
+- **Five-market #2 `nas100_open_mom`:**
+  - 485 trades, +0.102R, t 2.36, q 0.016 (the q value covers the 4 of 8 rules run so far).
+  - PF 1.30, 5 of 5 positive years, +0.095R at 1.5× the spread, random-direction p 0.000.
+  - Longs make +0.123R and shorts +0.077R.
+  - It fails the standalone gate at 0.5% risk (MDD95 7.22%), as #1 and #4 do.
+
+**3-market portfolio (`five_market_atr_screen.py --nas-portfolio`, read-only).** Run on 2020–2024 with 10,000 Monte Carlo paths. Each trade risks the listed % of equity per 1R. Positions may overlap, and there is no daily cap or tilt.
+
+| book | risk % | trades/yr | total | Sharpe | worst day | MDD | MDD95 | RoR | Sharpe p5 |
+|---|---|---|---|---|---|---|---|---|---|
+| A: #1 + #4 | 0.25 / 0.25 | 151 | +27.0% | 1.44 | −0.51% | 3.83% | 5.05% | 0.000 | 0.84 |
+| NA alone | 0.50 | 221 | +24.0% | 1.29 | −1.30% | 3.18% | 4.54% | 0.000 | 0.77 |
+| B: #1 + #4 + NA | 0.25 / 0.25 / 0.25 | 371 | +41.5% | 1.87 | −0.65% | 3.66% | 4.91% | 0.000 | 1.27 |
+| B: #1 + #4 + NA | 0.25 / 0.25 / 0.50 | 371 | +57.5% | 1.94 | −1.30% | 4.38% | 5.73% | 0.000 | 1.36 |
+| C: #1 + #4 + NA + #2 | 0.25 × 4 | 470 | +59.9% | 1.96 | −0.90% | 3.72% | 4.83% | 0.000 | 1.55 |
+| C: #1 + #4 + NA + #2 | 0.25 / 0.25 / 0.50 / 0.25 | 470 | +77.9% | 1.96 | −1.55% | 5.26% | 5.76% | 0.000 | 1.63 |
+
+Every book passes the Monte Carlo gate and stays far inside FundingPips' 4% daily limit.
+
+- **NAS100 is uncorrelated with the XAU and EUR rules.** Daily R correlations: #1/NA −0.05, #4/NA +0.03, #1/#2 −0.05, #4/#2 +0.04.
+- **#2 duplicates Noise-Area.**
+  - Daily correlation is +0.49.
+  - The two were open together on 336 days, in the same direction on 334 of them (correlation +0.72), and their worst shared day was −3.61R.
+  - With NA at 0.25%, adding #2 helps (Sharpe 1.87 → 1.96). With NA at 0.50%, it adds almost nothing (Sharpe 1.94 → 1.96) and deepens the worst day (−1.30% → −1.55%).
+- **Caveats:**
+  - The bootstrap resamples trades independently, so it understates the clustered losses of the stacked NA + #2 days.
+  - The "worst day" counts realized P&L only; open losses are not included.
+  - Noise-Area has no hard stop, so a gap can cost more than 1R.
+  - Everything is in-sample on 2020–2024.
+- **Not promoted; ML stays paused.** The Noise-Area band+VWAP trades (both L/S and long-only) appear in Mission Control. The dashboard default book stays #1 + #4.
+
 ## Broker / prop-firm hosting
 
 Keep FundingPips accounts **off cloud VPS / datacenter IPs and VPNs**. Run them from a residential

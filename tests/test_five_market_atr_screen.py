@@ -157,3 +157,21 @@ def test_rule_table_and_builders():
     days = trading_day_ids(ts[:1])
     for name in ("6 xau_ny_typ_mom", "7 usdjpy_lon_trend_mom", "8 nas100_follow_usdjpy"):
         assert len(builder(name, days, np.array([1.0]), {"USDJPY": a, "XAUUSD": a})(a)["t"]) == 0   # flat: no trade
+
+
+from five_market_atr_screen import combine, per_day  # noqa: E402
+
+
+def test_per_day_collapses_and_combine_takes_per_stream_risk():
+    s = {"day": np.array([5, 5, 6]), "t_in": np.array([20, 10, 30]), "t_out": np.array([25, 15, 40]),
+         "side": np.array([-1, 1, -1]), "r": np.array([0.5, -1.0, 2.0]), "sym": "X"}
+    d = per_day(s)
+    assert d["day"].tolist() == [5, 6] and d["r"].tolist() == [-0.5, 2.0]
+    assert d["side"].tolist() == [1, -1] and d["t_in"].tolist() == [10, 30] and d["t_out"].tolist() == [25, 40]
+    t0 = int(datetime(2024, 3, 4, 15, tzinfo=UTC).timestamp())
+    a = {"t_in": np.array([t0]), "t_out": np.array([t0 + 60]), "r": np.array([1.0])}
+    b = {"t_in": np.array([t0]), "t_out": np.array([t0 + 120]), "r": np.array([-1.0])}
+    c = combine([a, b], [0.01, 0.005])
+    assert np.allclose(c["rets"], [0.01, -0.005])
+    assert np.isclose(c["total_pct"], (1.01 * 0.995 - 1) * 100)
+    assert np.allclose(combine([a, b], 0.01)["rets"], [0.01, -0.01])
