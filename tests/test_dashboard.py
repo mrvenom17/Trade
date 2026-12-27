@@ -160,6 +160,8 @@ def test_equity_monte_carlo_and_candle_payloads_are_valid_json(env):
     assert res["trades"] == 300 and len(res["mc"]["mdd"]) == 500 and set(res["mc"]["bands"]) == {"p5", "p25", "p50", "p75", "p95"} \
         and len(res["mc"]["paths"]) == 20 and len(res["mc"]["paths"][0]) == len(res["mc"]["step"])
     assert all(a["time"] < b["time"] for a, b in zip(res["equity"], res["equity"][1:]))
+    mc = res["mc"]                                     # day-level bootstrap: one step per NY day, not per trade
+    assert mc["unit"] == "day" and mc["trades"] == 300 and mc["days"] < 300 and mc["step"][-1] == mc["days"]
     assert len(res["correlation"]["corr"]) == 2 and res["monthly"]["years"] == [2023]
     assert res["per_strategy"]["a__xau"]["net_R"] == pytest.approx(
         np.mean(rb.trades("a__xau", env["tmp"] / "trades")["r"]) - 0.5 * 0.02)
@@ -178,3 +180,8 @@ def test_local_only_guards(env):
     assert r.status_code == 403 and "kill_reason" not in Journal(env["journal"]).load_state()
     page = c.get("/").text
     assert "lightweight-charts@5" in page and "addSeries(LWC.CandlestickSeries" in c.get("/static/app.js").text
+
+
+def test_ui_files_are_revalidated_not_served_stale(env):
+    for path in ("/", "/static/app.js", "/static/style.css"):
+        assert env["client"].get(path).headers["cache-control"] == "no-cache"

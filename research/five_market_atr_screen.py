@@ -436,9 +436,18 @@ def combine(streams, risk) -> dict:
     all_days = np.arange(day.min(), day.max() + 1)
     dr = np.array([daily.get(d, 0.0) for d in all_days])
     wk = np.array([morning(d).weekday() < 5 for d in all_days])
-    dr = dr[wk]
-    return {"rets": np.array(rets), "t": t, "total_pct": (e[-1] - 1) * 100, "mdd_pct": ((1 - curve / peak).max()) * 100,
-            "worst_day_pct": worst_day * 100, "sharpe": dr.mean() / dr.std(ddof=1) * np.sqrt(252)}
+    dr = dr[wk | (dr != 0)]
+    return {"rets": np.array(rets), "daily": dr, "t": t, "total_pct": (e[-1] - 1) * 100,
+            "mdd_pct": ((1 - curve / peak).max()) * 100, "worst_day_pct": worst_day * 100,
+            "sharpe": dr.mean() / dr.std(ddof=1) * np.sqrt(252)}
+
+
+def mc_days(c, promo) -> dict:
+    """Day-level circular block bootstrap: resample whole NY days of the book's return (every rule's P&L of that
+    day stays together, so stacked same-day losses survive; flat days count). Block ~ sqrt(days); Sharpe x sqrt(252).
+    "trades" is the book's trade count, for the >= 100 gate."""
+    mc = simulate(c["daily"], 252.0, promo["mc_iterations"], promo["block_len"], promo["ruin_pct"], promo["mc_seed"])
+    return {**mc, "days": mc["trades"], "trades": len(c["rets"])}
 
 
 def portfolio(promo):
@@ -455,19 +464,11 @@ def portfolio(promo):
     for risk in (0.0020, 0.0025, 0.0030):
         for lab, ss in (("#1 alone", [x]), ("#4 alone", [e]), ("#6 alone", [g]), ("#1 + #4", [x, e]),
                         ("#1 + #6", [x, g]), ("#1 + #4 + #6", [x, e, g])):
-            c = combine(ss, risk)
-            mc = simulate(c["rets"], trades_per_year(c["t"]), promo["mc_iterations"], promo["block_len"],
-                          promo["ruin_pct"], promo["mc_seed"])
-            ok, why = gate(mc, promo)
-            rows.append({"risk_pct": risk * 100, "book": lab, "trades_yr": trades_per_year(c["t"]),
-                         "total_pct": c["total_pct"], "sharpe_ann": c["sharpe"], "worst_day_pct": c["worst_day_pct"],
-                         "fp_4pct_daily": "ok" if c["worst_day_pct"] > -4 else "BREACH", "mdd_pct": c["mdd_pct"],
-                         "mdd95": mc["mdd95_pct"], "ror": mc["ror"], "sharpe_p5": mc["sharpe_p5"],
-                         "gate": "PASS" if ok else "fail: " + "; ".join(why)})
+            rows.append({"risk_pct": risk * 100, **book_row(lab, ss, [risk] * len(ss), promo)})
+            rows[-1].pop("risk")
     pd.set_option("display.width", 260, "display.max_columns", 30, "display.float_format", "{:.3f}".format,
                   "display.max_colwidth", 60)
-    print("\nportfolio (fixed fractional, overlapping positions allowed, no daily cap; MC: 10,000 block-bootstrap "
-          "paths of the per-trade returns, ruin = -8%)")
+    print(f"\nportfolio (fixed fractional, overlapping positions allowed, no daily cap; {MC_NOTE})")
     df = pd.DataFrame(rows)
     print(df.to_string(index=False))
     print("\n#4 eurusd_fade_short at wider all-in Asian-session costs (spread + 0.5 pip commission; rules unchanged)")
@@ -482,15 +483,20 @@ def portfolio(promo):
     df.to_csv(OUT / "five_market_portfolio.csv", index=False)
 
 
+MC_NOTE = ("MC: day-level circular block bootstrap, 10,000 paths of whole NY days (block ~ sqrt(days)), ruin = -8%; "
+           "mdd95_trade = the old per-trade bootstrap, for comparison")
+
+
 def book_row(lab, ss, risks, promo) -> dict:
     c = combine(ss, risks)
-    mc = simulate(c["rets"], trades_per_year(c["t"]), promo["mc_iterations"], promo["block_len"],
-                  promo["ruin_pct"], promo["mc_seed"])
+    mc = mc_days(c, promo)
+    old = simulate(c["rets"], trades_per_year(c["t"]), promo["mc_iterations"], promo["block_len"],
+                   promo["ruin_pct"], promo["mc_seed"])
     ok, why = gate(mc, promo)
-    return {"book": lab, "risk_pct": " / ".join(f"{k * 100:.2f}" for k in risks), "trades_yr": trades_per_year(c["t"]),
+    return {"book": lab, "risk": " / ".join(f"{k * 100:.2f}" for k in risks), "trades_yr": trades_per_year(c["t"]),
             "total_pct": c["total_pct"], "sharpe_ann": c["sharpe"], "worst_day_pct": c["worst_day_pct"],
             "fp_4pct_daily": "ok" if c["worst_day_pct"] > -4 else "BREACH", "mdd_pct": c["mdd_pct"],
-            "mdd95": mc["mdd95_pct"], "ror": mc["ror"], "sharpe_p5": mc["sharpe_p5"],
+            "mdd95": mc["mdd95_pct"], "ror": mc["ror"], "sharpe_p5": mc["sharpe_p5"], "mdd95_trade": old["mdd95_pct"],
             "gate": "PASS" if ok else "fail: " + "; ".join(why)}
 
 
@@ -508,15 +514,13 @@ def nas_portfolio(promo):
                        columns=list(S)).to_string(float_format="{:+.3f}".format))
     q = 0.0025
     books = [("#1 + #4 (A)", ["#1", "#4"], [q, q]), ("NA alone", ["NA"], [q]), ("NA alone", ["NA"], [2 * q]),
-             ("#2 alone", ["#2"], [q]), ("#1 + #4 + NA (B)", ["#1", "#4", "NA"], [q, q, q]),
-             ("#1 + #4 + NA (B)", ["#1", "#4", "NA"], [q, q, 2 * q]), ("#1 + #4 + #2", ["#1", "#4", "#2"], [q, q, q]),
-             ("NA + #2", ["NA", "#2"], [2 * q, q]), ("#1 + #4 + NA + #2 (C)", ["#1", "#4", "NA", "#2"], [q, q, q, q]),
-             ("#1 + #4 + NA + #2 (C)", ["#1", "#4", "NA", "#2"], [q, q, 2 * q, q])]
+             ("#2 alone", ["#2"], [q]), ("#1 + #4 + NA (B, lead)", ["#1", "#4", "NA"], [q, q, q]),
+             ("#1 + #4 + NA (B)", ["#1", "#4", "NA"], [q, q, 2 * q]), ("#1 + #4 + #2 (backup)", ["#1", "#4", "#2"], [q, q, q]),
+]                       # Book C (NA + #2 together) dropped 2026-12-27: they duplicate (334/336 same side)
     df = pd.DataFrame([book_row(lab, [S[k] for k in ks], rs, promo) for lab, ks, rs in books])
     pd.set_option("display.width", 260, "display.max_columns", 30, "display.float_format", "{:.3f}".format,
                   "display.max_colwidth", 60)
-    print(f"\nportfolio (fixed fractional per 1R, overlapping positions allowed, no daily cap / tilt; MC: "
-          f"{promo['mc_iterations']:,} bootstrap paths of the per-trade returns, ruin = -{promo['ruin_pct']:.0f}%)")
+    print(f"\nportfolio (fixed fractional per 1R, overlapping positions allowed, no daily cap / tilt; {MC_NOTE})")
     print(df.to_string(index=False))
     OUT.mkdir(parents=True, exist_ok=True)
     df.to_csv(OUT / "five_market_nas_portfolio.csv", index=False)

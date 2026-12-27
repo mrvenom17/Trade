@@ -110,7 +110,7 @@ def portfolio(risk: dict[str, float], cost_mult: float = 1.0, start: date | None
     dr[days - days[0]] = eq[last] / start_eq - 1
     weekday = np.array([(date(1970, 1, 2) + timedelta(days=int(d))).weekday() < 5
                         for d in range(days[0], days[-1] + 1)])                  # NY day d = morning of 1970-01-02 + d
-    dr = dr[weekday]
+    dr = dr[weekday | (dr != 0)]
     years = (t_out[-1] - t_out[0]) / (365.25 * 86400) or 1.0
     tpy = len(ret) / years
     out = {"trades": len(ret), "trades_per_year": tpy, "total_pct": (eq[-1] - 1) * 100, "mdd_pct": dd.max() * 100,
@@ -119,7 +119,7 @@ def portfolio(risk: dict[str, float], cost_mult: float = 1.0, start: date | None
            "equity": _thin([{"time": int(a), "value": round(float(b), 6)} for a, b in zip(t_out, eq)]),
            "underwater": _thin([{"time": int(a), "value": round(-float(b) * 100, 4)} for a, b in zip(t_out, dd[1:])]),
            "monthly": _monthly(t_out, ret)}
-    out["mc"] = monte_carlo(ret, tpy, mc_iters, seed=seed)
+    out["mc"] = {**monte_carlo(dr, 252.0, mc_iters, seed=seed), "unit": "day", "days": len(dr), "trades": len(ret)}
     out["correlation"] = correlation(list(risk), trades_dir, start, end)
     return out
 
@@ -154,8 +154,9 @@ def _monthly(t_out, ret) -> dict:
 
 def monte_carlo(ret, trades_per_year: float, iters: int = 10_000, block: int = 0, ruin_pct: float = 8.0,
                 seed: int = 7, points: int = 300, n_paths: int = 20) -> dict:
-    """Circular moving-block bootstrap (block ~ sqrt(n), as research/monte_carlo.py): equity quantile bands,
-    every path's max drawdown and annualised per-trade Sharpe, risk of ruin (a path touching -ruin_pct)."""
+    """Circular moving-block bootstrap (block ~ sqrt(n), as research/monte_carlo.py) of a return series: equity
+    quantile bands, every path's max drawdown and Sharpe (x sqrt(periods_per_year)), risk of ruin (a path touching
+    -ruin_pct). portfolio() feeds it the book's daily returns (all rules' P&L of a NY day stays together)."""
     r = np.asarray(ret, dtype=np.float64)
     n = len(r)
     if n < 2:
@@ -184,7 +185,8 @@ def monte_carlo(ret, trades_per_year: float, iters: int = 10_000, block: int = 0
 
 def correlation(keys: list[str], trades_dir: Path = TRADES, start=None, end=None) -> dict:
     """Daily-R correlation (NY days, 0 on days without a trade) and, per pair, how often both held positions at
-    the same time and, of those overlaps, the share on the same USD side."""
+    the same time and, of those overlaps, the share on the same side: the same USD side when both are FX / gold,
+    else the same direction (e.g. NAS100 + NAS100 or NAS100 + XAUUSD)."""
     ts = {k: trades(k, trades_dir) for k in keys}
     for k, t in ts.items():
         m = _window(t, start, end)
@@ -208,14 +210,15 @@ def correlation(keys: list[str], trades_dir: Path = TRADES, start=None, end=None
             o = np.searchsorted(tb["t_in"], ta["t_out"])                         # candidates: tb entered before ta exit
             hits, same = 0, 0
             ua, ub = USD_LONG.get(ta["meta"]["symbol"], 0), USD_LONG.get(tb["meta"]["symbol"], 0)
+            k = ua * ub if ua and ub else 1                                   # USD side for FX/gold, else direction
             for x in range(len(ta["t_in"])):
                 lo = np.searchsorted(tb["t_out"], ta["t_in"][x], side="right")   # tb exits after ta entry
                 for y in range(lo, o[x]):
                     if tb["t_in"][y] < ta["t_out"][x] and tb["t_out"][y] > ta["t_in"][x]:
                         hits += 1
-                        same += ua * ta["side"][x] * ub * tb["side"][y] > 0
+                        same += k * ta["side"][x] * tb["side"][y] > 0
             overlap[i][j] = hits
-            same_usd[i][j] = same / hits if hits and ua and ub else None
+            same_usd[i][j] = same / hits if hits else None
     return {"keys": keys, "labels": [ts[k]["meta"]["label"] for k in keys], "corr": corr, "overlap": overlap,
             "same_usd_share": same_usd}
 

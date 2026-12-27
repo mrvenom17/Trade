@@ -102,6 +102,15 @@ button:disabled { opacity: .55; }
 .strat > div { flex: 1; min-width: 0; } .strat .name { font-weight: 600; display: flex; gap: 6px; align-items: center; }
 .strat small { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .strat.waiting { opacity: .55; }
+.strat .name > span:first-child { min-width: 0; overflow-wrap: anywhere; }
+.tag.lead { color: #c4b5fd; border-color: rgba(167, 139, 250, .5); background: rgba(167, 139, 250, .14); }
+.tag.runner { color: #fcd34d; border-color: rgba(245, 158, 11, .45); background: rgba(245, 158, 11, .08); }
+.tag.retired { color: var(--dim); border-color: var(--line2); background: none; text-decoration: line-through; }
+.books { display: flex; flex-direction: column; gap: 5px; margin-bottom: 4px; }
+.books button { width: 100%; display: flex; gap: 8px; align-items: baseline; text-align: left; padding: 6px 10px; background: var(--card2); color: var(--muted); }
+.books button b { color: var(--text); min-width: 16px; } .books button small { margin-left: auto; color: var(--dim); }
+.books button.active { background: rgba(99, 102, 241, .22); color: var(--text); border-color: rgba(99, 102, 241, .6); }
+#strategy-list .drawer { margin-top: 10px; }
 .tag { font: 600 9.5px Inter, sans-serif; letter-spacing: .6px; padding: 1px 6px; border-radius: 99px; border: 1px solid; white-space: nowrap; }
 .tag.ready { color: #6ee7b7; border-color: rgba(16, 185, 129, .4); background: rgba(16, 185, 129, .08); }
 .tag.bench { color: #c4b5fd; border-color: rgba(167, 139, 250, .4); background: rgba(167, 139, 250, .08); }
@@ -221,5 +230,5 @@ textarea { width: 100%; height: 200px; font: 11px/1.45 var(--mono); resize: vert
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
-#split th, #split td { padding: 6px 6px; } #ingest th, #ingest td { padding: 6px 7px; }
+#split { overflow-x: auto; } #split th, #split td { padding: 6px 5px; } #split td:first-child { white-space: normal; overflow-wrap: anywhere; min-width: 96px; } #ingest th, #ingest td { padding: 6px 7px; }
 #ingest .dlbar { min-width: 170px; }

@@ -106,7 +106,10 @@ def create_app(journal: str | None = None, trades_dir: Path = rb.TRADES, data_di
         o = request.headers.get("origin")
         if request.method not in ("GET", "HEAD", "OPTIONS") and o is not None and o not in origins:
             return JSONResponse({"detail": "cross-origin write refused"}, 403)
-        return await call_next(request)
+        resp = await call_next(request)
+        if request.url.path == "/" or request.url.path.startswith("/static/"):
+            resp.headers["Cache-Control"] = "no-cache"    # revalidate (ETag) so a UI update shows on the next load
+        return resp
 
     def J() -> Journal:
         return Journal(jpath)                     # a connection per call: sqlite objects stay on their thread

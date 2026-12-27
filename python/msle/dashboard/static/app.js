@@ -64,9 +64,18 @@ function shortLabel(s) {
   const r = RULES.find((x) => s.key.includes(x.id));
   if (r) return isBench(s) ? `${r.short.split(" ").slice(0, 2).join(" ")} Bench` : r.short;
   const pre = { nas100_noise_area: "NA", nas100_ib_ivb: "IB", usdjpy_gotobi: "Goto" }[(s.source || "").replace("_screen", "")] || s.symbol.slice(0, 3);
-  const words = s.label.replace(/\(.*?\)/g, "").replace(/^noise area /i, "").replace(/,/g, "").split(/\s+/).filter(Boolean);
-  return `${pre} ${words.slice(0, 4).join(" ")}`.slice(0, 22);
+  return `${pre} ${s.label.replace(/\(.*?\)/g, "").replace(/^noise area /i, "").trim()}`;     // full, so variants stay distinct
 }
+const SYM = { USATECHIDXUSD: "NAS100" };
+// research verdicts (README, 2026-12-27), by key suffix
+const VERDICT = [["nas100_noise_area__band_vwap_l_s", "LEAD", "lead"], ["ivb_a_long_buy_stop_stop_opp_1r", "RUNNER-UP", "runner"],
+  ["ivb_a_long_buy_stop_stop_opp_2r", "RUNNER-UP", "runner"], ["ib25_limit", "RETIRED", "retired"]];
+const verdict = (s) => VERDICT.find(([k]) => s.key.includes(k));
+const GROUPS = [["five_market_atr", "Five-market ATR rules", null], ["nas100_noise_area", "NAS100 Noise-Area", true],
+  ["nas100_ib_ivb", "NAS100 IB / IVB variants", false]];
+// one-click books (equal 0.25% risk): A baseline, B lead, backup with hard stops
+const BOOKS = { A: ["xau_ny_mom", "eurusd_fade_short"], B: ["xau_ny_mom", "eurusd_fade_short", "nas100_noise_area__band_vwap_l_s"],
+  K: ["xau_ny_mom", "eurusd_fade_short", "nas100_open_mom"] };
 
 // ---- animated numbers -------------------------------------------------------------------------------------
 function roll(el, to, render) {
@@ -143,16 +152,26 @@ tick();
 // ---- 1 lab -------------------------------------------------------------------------------------------------
 const S = { strategies: [], trades: {}, result: null, tf: 5, sel: null, filter: "all", key: null };
 function stratRow(s, checked) {
-  const bench = isBench(s);
+  const bench = isBench(s), rule = RULES.some((r) => s.key.includes(r.id)), v = verdict(s);
+  const tag = bench ? ["BENCH", "bench"] : v ? v.slice(1) : rule ? ["READY", "ready"] : null;
   return h("label", { class: "strat", title: `${s.key}\n${s.label}` },
     h("input", { type: "checkbox", class: "switch", value: s.key, checked }),
-    h("div", {}, h("div", { class: "name" }, shortLabel(s), h("span", { class: `tag ${bench ? "bench" : "ready"}` }, bench ? "BENCH" : "READY")),
-      h("small", {}, `${s.symbol} · ${s.trades} trades · ${fmt(s.net_R, 3)}R`)));
+    h("div", {}, h("div", { class: "name" }, h("span", {}, shortLabel(s)), tag ? h("span", { class: `tag ${tag[1]}` }, tag[0]) : ""),
+      h("small", {}, `${SYM[s.symbol] || s.symbol} · ${s.trades} trades · ${fmt(s.net_R, 3)}R`)));
 }
+const srcOf = (s) => (s.source || "").replace("_screen", "");
+const ruleNo = (s) => { const i = RULES.findIndex((r) => s.key.includes(r.id)); return i < 0 ? 99 : i; };
 async function loadStrategies() {
   S.strategies = await api("/api/strategies");
   const main = S.strategies.filter((s) => !isBench(s)), bench = S.strategies.filter(isBench);
-  $("#strategy-list").replaceChildren(...(main.length ? main.map((s) => stratRow(s, defaultOn(s)))
+  const known = GROUPS.map((g) => g[0]), others = [...new Set(main.map(srcOf).filter((x) => !known.includes(x)))];
+  const groups = [...GROUPS, ...others.map((x) => [x, x.replace(/_/g, " "), false])].map(([src, title, open]) =>
+    [title, open, main.filter((s) => srcOf(s) === src).sort((a, b) => ruleNo(a) - ruleNo(b) || a.key.localeCompare(b.key))])
+    .filter(([, , ss]) => ss.length);
+  $("#strategy-list").replaceChildren(...(main.length ? groups.map(([title, open, ss]) => open === null
+    ? h("div", {}, h("h3", {}, title), ...ss.map((s) => stratRow(s, defaultOn(s))))
+    : h("details", { class: "drawer", open: open || ss.some(defaultOn) || null },
+      h("summary", {}, title, h("small", {}, `${ss.length}`)), ...ss.map((s) => stratRow(s, defaultOn(s)))))
     : [h("p", { class: "muted" }, "No trade artifacts yet: run a screen (e.g. research/five_market_atr_screen.py).")]));
   $("#bench-list").replaceChildren(...bench.map((s) => stratRow(s, false)));
   $("#bench-drawer").hidden = !bench.length;
@@ -160,7 +179,7 @@ async function loadStrategies() {
   const waiting = RULES.filter((r) => !S.strategies.some((s) => s.key.includes(r.id)));
   $("#waiting-list").replaceChildren(...(waiting.length ? [h("h3", {}, "Waiting for data"), ...waiting.map((r) => h("div", { class: "strat waiting" },
     h("input", { type: "checkbox", class: "switch", disabled: true }),
-    h("div", {}, h("div", { class: "name" }, r.short, h("span", { class: "tag waiting" }, "WAITING DATA")), h("small", {}, `${r.symbol} · needs BID+ASK 2020–24`))))] : []));
+    h("div", {}, h("div", { class: "name" }, r.short, h("span", { class: "tag waiting" }, "WAITING DATA")), h("small", {}, `${r.symbol.replace("USATECHIDXUSD", "NAS100")} · needs BID+ASK 2020–24`))))] : []));
   renderWeights(true);
   fillInspectorSelect();
 }
@@ -168,7 +187,18 @@ const chosen = () => $$("#tab-lab .strat input.switch:checked").map((x) => x.val
 function setRiskFill() { const r = $("#risk"); r.style.setProperty("--p", `${((r.value - r.min) / (r.max - r.min)) * 100}%`); }
 $("#risk").addEventListener("input", (e) => { $("#risk-val").textContent = `${Number(e.target.value).toFixed(2)}%`; setRiskFill(); renderWeights(true); });
 setRiskFill();
-$("#tab-lab").addEventListener("change", (e) => { if (e.target.classList.contains("switch")) { renderWeights(); fillInspectorSelect(); } });
+$("#tab-lab").addEventListener("change", (e) => {
+  if (e.target.classList.contains("switch")) { $$("#book-seg button").forEach((b) => b.classList.remove("active")); renderWeights(); fillInspectorSelect(); }
+});
+$$("#book-seg button").forEach((b) => b.addEventListener("click", () => {
+  const want = BOOKS[b.dataset.book], have = $$("#tab-lab .strat input.switch:not(:disabled)");
+  const missing = want.filter((id) => !have.some((x) => x.value.endsWith(id)));
+  if (missing.length) return toast(`Book needs ${missing.join(", ")}: no trade file yet.`, "err");
+  have.forEach((x) => { x.checked = want.some((id) => x.value.endsWith(id)); });
+  $("#risk").value = "0.25"; $("#risk-val").textContent = "0.25%"; setRiskFill();
+  $$("#book-seg button").forEach((x) => x.classList.toggle("active", x === b));
+  renderWeights(true); fillInspectorSelect(); $("#run").click();
+}));
 let COST = "1";
 $$("#cost-seg button").forEach((b) => b.addEventListener("click", () => {
   $$("#cost-seg button").forEach((x) => x.classList.toggle("active", x === b));
@@ -273,8 +303,8 @@ async function renderResult() {
     marker: { color: SERIES[i % SERIES.length] }, hovertemplate: `${p.label}<br>%{x}: %{y:.3f}R<extra></extra>` })),
   layout({ barmode: "group", bargap: 0.25, xaxis: { type: "category" }, yaxis: { title: { text: "net R / trade", standoff: 8 } } }), PCFG);
   $("#split").replaceChildren(table([["strategy", ([k]) => labelOf(k), "txt"], ["trades", ([, p]) => p.trades, "num"], ["net R", ([, p]) => fmt(p.net_R, 3), "num"],
-    ["t", ([, p]) => fmt(p.t), "num"], ["long · n / R", ([, p]) => `${p.long.trades} / ${fmt(p.long.net_R, 3)}`, "num"],
-    ["short · n / R", ([, p]) => `${p.short.trades} / ${fmt(p.short.net_R, 3)}`, "num"]], per));
+    ["t", ([, p]) => fmt(p.t), "num"], ["long n/R", ([, p]) => `${p.long.trades}/${fmt(p.long.net_R, 3)}`, "num"],
+    ["short n/R", ([, p]) => `${p.short.trades}/${fmt(p.short.net_R, 3)}`, "num"]], per));
   await renderStress(Object.keys(R.risk));
   fillInspectorSelect();
   await loadTrades($("#trade-strategy").value, true);
@@ -383,7 +413,7 @@ function renderWeights(resetToGlobal = false) {
   const keys = chosen();
   $("#weights").replaceChildren(...(keys.length ? keys.map((k) => {
     const s = S.strategies.find((x) => x.key === k);
-    return h("label", { class: "strat", title: s.label }, h("div", {}, h("div", { class: "name" }, shortLabel(s)), h("small", {}, `${s.symbol} · ${s.trades} trades`)),
+    return h("label", { class: "strat", title: s.label }, h("div", {}, h("div", { class: "name" }, shortLabel(s)), h("small", {}, `${SYM[s.symbol] || s.symbol} · ${s.trades} trades`)),
       h("input", { type: "number", min: "0.10", max: "0.50", step: "0.05", value: keep[k] ?? r.toFixed(2), "data-key": k }));
   }) : [h("p", { class: "muted" }, "Switch on strategies in the Research Lab.")]));
 }
@@ -410,7 +440,7 @@ function renderMC() {
   const R = S.result, mc = R?.mc;
   if (!mc || mc.error) return;
   renderMCStats();
-  $("#fan-sub").textContent = `${mc.iters.toLocaleString()} circular block-bootstrap paths · block ${mc.block} · ${mc.trades} trades`;
+  $("#fan-sub").textContent = `${mc.iters.toLocaleString()} day-level block-bootstrap paths · block ${mc.block} days · ${mc.days} trading days · ${mc.trades} trades`;
   const x = mc.step, b = mc.bands;
   const paths = (mc.paths || []).map((y, i) => ({ x, y, mode: "lines", line: { color: "#cbd5e1", width: 1 }, opacity: 0.12,
     hoverinfo: "skip", showlegend: i === 0, name: "sample paths", legendgroup: "paths" }));
@@ -418,7 +448,7 @@ function renderMC() {
     { x, y: b[lo], fill: "tonexty", fillcolor: c, line: { width: 0 }, mode: "lines", name: `${lo}–${hi}`, hovertemplate: `${lo}: %{y:.3f}<extra></extra>` }];
   Plotly.react("fan", [...paths, ...band("p5", "p95", "rgba(99,102,241,0.14)"), ...band("p25", "p75", "rgba(99,102,241,0.32)"),
     { x, y: b.p50, mode: "lines", line: { color: "#6d8cff", width: 2.5 }, name: "median", hovertemplate: "median: %{y:.3f}<extra></extra>" }],
-  layout({ xaxis: { title: { text: "trade #", standoff: 6 } }, yaxis: { title: { text: "equity (start = 1)", standoff: 8 } },
+  layout({ xaxis: { title: { text: "trading day", standoff: 6 } }, yaxis: { title: { text: "equity (start = 1)", standoff: 8 } },
     shapes: [{ type: "line", xref: "paper", x0: 0, x1: 1, y0: 1, y1: 1, line: { color: "#5b6679", dash: "dot" } }] }), PCFG);
   const hi = Math.max(14, Math.ceil(Math.max(...mc.mdd) + 1));
   const lines = [vline(mc.mdd95, C.text, `p95 ${mc.mdd95.toFixed(2)}%`, 0), vline(6, C.warn, "6% gate", 1), vline(8, C.bad, "8% ruin", 2),
@@ -442,9 +472,10 @@ function renderMC() {
   const share = CR.same_usd_share;
   Plotly.react("usd", [{ type: "heatmap", z: share.map((r) => r.map((v) => (isNum(v) ? v : null))), x: labs, y: labs, zmin: 0, zmax: 1, xgap: 3, ygap: 3,
     colorscale: [[0, "#101622"], [1, "#f59e0b"]], colorbar: { thickness: 10, outlinewidth: 0, tickformat: ".0%" },
-    text: CR.overlap.map((r, i) => r.map((n, j) => i === j ? "" : `${n} overlaps` + (isNum(share[i][j]) ? `<br>${(share[i][j] * 100).toFixed(0)}% same USD` : ""))),
-    texttemplate: "%{text}", textfont: { family: "JetBrains Mono", size: 12 },
-    customdata: CR.overlap.map((r, i) => r.map((n, j) => hover(i, j, `${n} overlapping positions`))), hovertemplate: "%{customdata}<extra></extra>" }],
+    text: CR.overlap.map((r, i) => r.map((n, j) => i === j ? "" : `${n}` + (isNum(share[i][j]) ? ` · ${(share[i][j] * 100).toFixed(0)}%` : ""))),
+    texttemplate: "%{text}", textfont: { family: "JetBrains Mono", size: 11 },
+    customdata: CR.overlap.map((r, i) => r.map((n, j) => hover(i, j, `${n} overlapping positions` + (isNum(share[i][j])
+      ? `<br>${(share[i][j] * 100).toFixed(0)}% on the same side` : "")))), hovertemplate: "%{customdata}<extra></extra>" }],
   layout({ margin: { l: 90, r: 10, t: 10, b: 60 }, yaxis: { autorange: "reversed" } }), PCFG);
 }
 

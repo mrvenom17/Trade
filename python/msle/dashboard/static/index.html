@@ -37,6 +37,12 @@
   <div class="grid lab">
     <aside class="card side">
       <h2>Strategies <small>2020–2024 · sealed after</small></h2>
+      <h3>Books · 0.25% each</h3>
+      <div class="books" id="book-seg">
+        <button data-book="A"><b>A</b> #1 + #4 <small>baseline</small></button>
+        <button data-book="B"><b>B</b> #1 + #4 + Noise-Area <small>lead</small></button>
+        <button data-book="K"><b>B′</b> #1 + #4 + #2 <small>hard-stop backup</small></button>
+      </div>
       <div id="strategy-list"></div>
       <details id="bench-drawer" class="drawer">
         <summary>Benchmarks <small id="bench-count"></small></summary>
@@ -101,14 +107,14 @@
       <div id="mc-stats" class="kpis narrow"></div>
     </aside>
     <div class="stack">
-      <div class="card"><h2>Equity quantile bands <small id="fan-sub">circular block bootstrap of the per-trade returns</small></h2><div id="fan" class="plot tall"></div></div>
+      <div class="card"><h2>Equity quantile bands <small id="fan-sub">day-level circular block bootstrap of the book</small></h2><div id="fan" class="plot tall"></div></div>
       <div class="grid two">
         <div class="card"><h2>Max drawdown distribution</h2><div id="mdd-hist" class="plot"></div></div>
         <div class="card"><h2>Annualised Sharpe distribution</h2><div id="sharpe-hist" class="plot"></div></div>
       </div>
       <div class="grid two">
         <div class="card"><h2>Daily-R correlation</h2><div id="corr" class="plot"></div></div>
-        <div class="card"><h2>Overlapping positions <small>share on the same USD side</small></h2><div id="usd" class="plot"></div></div>
+        <div class="card"><h2>Overlapping positions <small>count · % on the same side (USD side for FX / gold, else direction)</small></h2><div id="usd" class="plot"></div></div>
       </div>
     </div>
   </div>

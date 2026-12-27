@@ -288,6 +288,30 @@ Every book passes the Monte Carlo gate and stays far inside FundingPips' 4% dail
   - Everything is in-sample on 2020–2024.
 - **Not promoted; ML stays paused.** The Noise-Area band+VWAP trades (both L/S and long-only) appear in Mission Control. The dashboard default book stays #1 + #4.
 
+### Books, day-level Monte Carlo, Noise-Area stop and ML (2026-12-27)
+
+- **Books:**
+  - **Book C (Noise-Area + #2 together) is dropped:** they duplicate each other, in the same direction on 334 of 336 shared days.
+  - **Lead (Book B):** #1 + #4 + Noise-Area band+VWAP L/S at 0.25% each.
+  - **Backup:** #1 + #4 + #2 at 0.25% each, using hard stops.
+  - Mission Control has a one-click button for each book (A, B and the backup). The default book is still #1 + #4.
+- **Day-level Monte Carlo:**
+  - Both `five_market_atr_screen.py` (`--portfolio` and `--nas-portfolio`) and the dashboard now resample whole NY days of the book's return.
+  - Every rule's P&L for a day stays together, so stacked same-day losses are kept. Flat days count, and blocks are about √(days) long (≈36).
+  - **Book B passes:** MDD95 4.66%, Sharpe 1.87, Sharpe p5 1.25, worst day −0.65%, risk of ruin 0.
+  - **The backup passes:** MDD95 4.19%, Sharpe 1.78.
+  - Book A (#1 + #4) gives MDD95 4.82%.
+  - The new method raises MDD95 only where rules stack: #1 + #6 goes from 5.40% to 5.75%.
+- **Noise-Area hard stop (`nas100_noise_area_stop.py`): 1.5R is locked as the live catastrophe stop.**
+  - It was hit 0 times in 2020–2024, so it costs nothing in return.
+  - The largest move against an entry was 1.40R, and 99% of trades stayed within 0.95R.
+  - Even a 1.0R stop is hit only 9 times, with net R unchanged at +0.040.
+- **Noise-Area ML (`ml_noise_area.py`): ML stays paused; take every raw signal.**
+  - Setup: walk-forward on 24- and 36-month windows; models were logreg L2-CV+Platt and LightGBM; no spread features.
+  - The models carry real but small information: AUC 0.56–0.63, and Brier skill is positive in every model/window row.
+  - A binary "above the training win rate" cutoff threw away trades that were still profitable (+0.004R to +0.045R).
+  - Total return fell against taking every raw signal: 2023–24 sum R was 15.7–23.0 against 23.9 for raw.
+
 ## Broker / prop-firm hosting
 
 Keep FundingPips accounts **off cloud VPS / datacenter IPs and VPNs**. Run them from a residential
