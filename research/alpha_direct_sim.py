@@ -1,10 +1,11 @@
 """Alpha Capital Direct $2,500 feasibility: MT5 lot rounding + the account's rules on our books, 2020-2024. Read-only.
 
-    PYTHONPATH=python:research python research/alpha_direct_sim.py [--us100-contract 1]
+    PYTHONPATH=python:research python research/alpha_direct_sim.py [--us100-contract 1] [--books "EUR+NA,EUR+#2"]
 
 Trades: the screens' exported per-trade files (research/out/trades, net R at their modelled costs):
   lead   (B)  #1 xau_ny_mom + #4 eurusd_fade_short + NAS100 Noise-Area band+VWAP L/S (1.5R catastrophe stop)
   backup      #1 + #4 + #2 nas100_open_mom
+  gold-free   EUR+NA (#4 + Noise-Area), EUR+#2 (#4 + #2): no XAU min-lot overshoot
 Sizing: target $ = risk% x current balance; lots = floor(target / ($ risk of 1 lot) / 0.01) x 0.01, at most
 1.25 lots. If that is < 0.01, the trade takes 0.01 lot when 0.01 lot risks <= $22 (min-lot overshoot), else it is
 skipped. $ risk of 1 lot = 1R (stop distance; Noise-Area: 1.5R catastrophe stop) x contract size.
@@ -37,7 +38,8 @@ STREAMS = {"#1 XAU": ("five_market__xauusd__1_xau_ny_mom", "XAUUSD", None),
            "#4 EUR": ("five_market__eurusd__4_eurusd_fade_short", "EURUSD", None),
            "NA US100": ("nas100_noise_area__band_vwap_l_s", "USATECHIDXUSD", 1.5),
            "#2 US100": ("five_market__usatechidxusd__2_nas100_open_mom", "USATECHIDXUSD", None)}
-BOOKS = {"lead B": ("#1 XAU", "#4 EUR", "NA US100"), "backup": ("#1 XAU", "#4 EUR", "#2 US100")}
+BOOKS = {"lead B": ("#1 XAU", "#4 EUR", "NA US100"), "backup": ("#1 XAU", "#4 EUR", "#2 US100"),
+         "EUR+NA": ("#4 EUR", "NA US100"), "EUR+#2": ("#4 EUR", "#2 US100")}
 
 
 def alpha_day(t):
@@ -75,9 +77,10 @@ def load_trades(contract) -> dict:
 def run(tr: pd.DataFrame, risk_pct: float, conservative: bool) -> dict:
     """One account from tr's first trade: stops at payout eligibility or a breach."""
     bal, hwm, day, day_start, day_worst, best, n = START, START, None, START, 0.0, 0.0, 0
-    daily, t100 = {}, None
-    for t_out, r1, m1, p1 in zip(tr["t_out"].to_numpy(), tr["risk_1lot"].to_numpy(), tr["mae_1lot"].to_numpy(),
-                                 tr["pnl_1lot"].to_numpy()):
+    daily, t100, worst_day, open_max = {}, None, 0.0, {}
+    out = lambda **k: {**k, "worst_day": worst_day, "open_max": open_max}          # noqa: E731
+    for t_out, r1, m1, p1, a in zip(tr["t_out"].to_numpy(), tr["risk_1lot"].to_numpy(), tr["mae_1lot"].to_numpy(),
+                                    tr["pnl_1lot"].to_numpy(), tr["asset"].to_numpy()):
         lots, _ = lots_for(risk_pct / 100 * bal, np.array([r1]))
         lots = float(lots[0])
         if not lots:
@@ -86,29 +89,32 @@ def run(tr: pd.DataFrame, risk_pct: float, conservative: bool) -> dict:
         if d != day:
             day, day_start, day_worst = d, bal, 0.0
         pnl = p1 * lots
+        open_max[a] = max(open_max.get(a, 0.0), m1 * lots)
         floor_trail = min(hwm - TRAIL, START)                        # trails the HWM, locked at $2,500
         if conservative:                                              # all of the day's trades at their worst at once
             day_worst += min(-m1 * lots, pnl)
+            worst_day = min(worst_day, day_worst)
             if day_worst <= -DAILY:
-                return {"end": "daily", "t": t_out, "trades": n, "t100": t100}
+                return out(end="daily", t=t_out, trades=n, t100=t100)
             if day_start + day_worst < floor_trail:
-                return {"end": "trailing", "t": t_out, "trades": n, "t100": t100}
+                return out(end="trailing", t=t_out, trades=n, t100=t100)
         bal += pnl
         n += 1
         daily[d] = daily.get(d, 0.0) + pnl
         if not conservative:
+            worst_day = min(worst_day, bal - day_start)
             if bal - day_start <= -DAILY:
-                return {"end": "daily", "t": t_out, "trades": n, "t100": t100}
+                return out(end="daily", t=t_out, trades=n, t100=t100)
             if bal < floor_trail:
-                return {"end": "trailing", "t": t_out, "trades": n, "t100": t100}
+                return out(end="trailing", t=t_out, trades=n, t100=t100)
         hwm = max(hwm, bal)
         best = max(best, daily[d])
         prof = bal - START
         if prof >= TARGET and t100 is None:
             t100 = t_out
         if prof >= TARGET and best <= BEST_DAY * prof:
-            return {"end": "payout", "t": t_out, "trades": n, "best_share": best / prof, "best": best, "t100": t100}
-    return {"end": "open", "t": None, "trades": n, "t100": t100}
+            return out(end="payout", t=t_out, trades=n, best_share=best / prof, best=best, t100=t100)
+    return out(end="open", t=None, trades=n, t100=t100)
 
 
 def feasibility(trs, risk_pct) -> list[dict]:
@@ -131,7 +137,11 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--us100-contract", type=float, default=1.0,
                     help="US100 contract size ($ per index point per 1.00 lot): check MT5 symbol spec")
+    ap.add_argument("--books", default=",".join(BOOKS), help="comma list of: " + ", ".join(BOOKS))
     args = ap.parse_args()
+    books = args.books.split(",")
+    if unknown := set(books) - set(BOOKS):
+        ap.error(f"unknown books {sorted(unknown)}")
     contract = {"XAUUSD": 100.0, "EURUSD": 100_000.0, "USATECHIDXUSD": args.us100_contract}
     trs = load_trades(contract)
     pd.set_option("display.width", 260, "display.max_columns", 30, "display.float_format", "{:.2f}".format)
@@ -146,8 +156,9 @@ def main():
     print(f"weekend holds: {weekend}; longest gap between trades (days): "
           + ", ".join(f"{k} {v:.0f}" for k, v in gaps.items()) + " (30-day inactivity clock)")
     rows = []
-    for book, names in BOOKS.items():
-        tr = pd.concat([trs[n] for n in names]).sort_values(["t_out", "t_in"]).reset_index(drop=True)
+    for book in books:
+        names = BOOKS[book]
+        tr = pd.concat([trs[n].assign(asset=n) for n in names]).sort_values(["t_out", "t_in"]).reset_index(drop=True)
         t_in = tr["t_in"].to_numpy()
         print(f"{book}: longest gap between trades {np.diff(np.sort(t_in)).max() / 86400:.0f} days (30-day inactivity clock)")
         starts = pd.date_range("2020-02-03", "2023-12-25", freq="W-MON", tz="UTC")
@@ -170,7 +181,9 @@ def main():
                              "trades_to_payout_med": np.median([o["trades"] for o in pay]) if pay else np.nan,
                              "best_day_share_med": np.median([o["best_share"] for o in pay]) * 100 if pay else np.nan,
                              "best_day_$_med": np.median([o["best"] for o in pay]) if pay else np.nan,
-                             "days_to_+$100_med": np.nanmedian([o["d100"] for o in res])})
+                             "days_to_+$100_med": np.nanmedian([o["d100"] for o in res]),
+                             "max_daily_loss_$": -min(o["worst_day"] for o in res),
+                             **{f"worst_open_{n.split()[0]}_$": max(o["open_max"].get(n, 0.0) for o in res) for n in names}})
     print("\n== 2. Alpha Direct rules, rolling $2,500 starts every Monday 2020-02..2023-12 (run until payout-eligible "
           "at +$100 with best day <= 15%, a breach, or the data end) ==")
     df = pd.DataFrame(rows)
