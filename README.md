@@ -321,6 +321,11 @@ Every book passes the Monte Carlo gate and stays far inside FundingPips' 4% dail
   - Net R is 88.9 against 95.2 uncapped.
   - Median time to a 15%-consistent payout is **254 days against 590 uncapped**.
   - At 0.25%, the cap barely matters for return.
+- **Seven-strategy matrix (`--matrix`).**
+  - Method: minute by minute; the $25 per-asset rule counts losing open positions only, plus 10-minute same-side chains; it is a hard breach.
+  - **ALL7** (#1, #6, #4, #2, NA band, NA band+VWAP, IVB A 2R): Gold caused all **98 of 98** $25 breaches across 204 starts × 12 cells. Even with a cap, the never-stopped 2020–2024 account hits $25 on Gold at least once.
+  - **NO_GOLD_5** (the same set without #1 and #6): **0 breaches in all 12 cells** (0.10–0.25% risk × no cap / $14.50 / $18). The best cell, 0.25% with a $14.50 cap, has a median 152 days to payout.
+  - Caveat: the NAS100 rules overlap heavily, so this is not yet a leader.
 
 ## Broker / prop-firm hosting
 
