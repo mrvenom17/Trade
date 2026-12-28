@@ -4,7 +4,9 @@ screen_kit.export_trades), portfolio + Monte Carlo maths on them, M1 Parquet can
 Hard guardrail: 2025-01-01 onward is the sealed holdout. Every date a request names and every file this module
 opens is checked against SEAL; a sealed year file is never opened (not even for its row count).
 """
+import importlib
 import json
+import sys
 import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -49,6 +51,14 @@ def year_file(symbol: str, year: int) -> Path:
     return DATA / f"{symbol.lower()}_m1_{year}.parquet"
 
 
+def research(name: str):
+    """A research/ module (prop_sim, pairs_trading_screen, topdown_structure_gp), research/ on sys.path."""
+    p = str(ROOT / "research")
+    if p not in sys.path:
+        sys.path.insert(0, p)
+    return importlib.import_module(name)
+
+
 # ---- trade artifacts ---------------------------------------------------------------------------
 def strategies(trades_dir: Path = TRADES) -> list[dict]:
     return sorted((json.loads(p.read_text()) for p in Path(trades_dir).glob("*.json")), key=lambda m: m["key"])
@@ -79,7 +89,7 @@ def _window(t: dict, start: date | None, end: date | None) -> np.ndarray:
 
 
 def portfolio(risk: dict[str, float], cost_mult: float = 1.0, start: date | None = None, end: date | None = None,
-              mc_iters: int = 10_000, trades_dir: Path = TRADES, seed: int = 7) -> dict:
+              mc_iters: int = 10_000, trades_dir: Path = TRADES, seed: int = 7, ruin_pct: float = 8.0) -> dict:
     """risk: {key: risk per trade in % of equity}. Fixed-fractional book of the chosen trade streams, positions may
     overlap, P&L booked at exit, no daily cap (raw exposure). Cost stress: r - (cost_mult - 1) * cost_r per trade
     (an approximation: wider spreads also move stop triggers; the screens' own 1.5x rows are exact)."""
@@ -119,7 +129,8 @@ def portfolio(risk: dict[str, float], cost_mult: float = 1.0, start: date | None
            "equity": _thin([{"time": int(a), "value": round(float(b), 6)} for a, b in zip(t_out, eq)]),
            "underwater": _thin([{"time": int(a), "value": round(-float(b) * 100, 4)} for a, b in zip(t_out, dd[1:])]),
            "monthly": _monthly(t_out, ret)}
-    out["mc"] = {**monte_carlo(dr, 252.0, mc_iters, seed=seed), "unit": "day", "days": len(dr), "trades": len(ret)}
+    out["mc"] = {**monte_carlo(dr, 252.0, mc_iters, seed=seed, ruin_pct=ruin_pct), "unit": "day", "days": len(dr),
+                 "trades": len(ret), "ruin_pct": ruin_pct}
     out["correlation"] = correlation(list(risk), trades_dir, start, end)
     return out
 

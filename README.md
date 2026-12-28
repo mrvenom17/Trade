@@ -335,6 +335,22 @@ Every book passes the Monte Carlo gate and stays far inside FundingPips' 4% dail
   - Rejected: NO_GOLD_3_OPEN at 0.30%, with a $24.75 uncapped peak and an MDD95 of 5.96%.
   - IVB A 2R will not be added to the Co-Pilot until the USDJPY Track 3 run and the $2,500 three-asset test are done.
 
+### Prop decoupling, Pairs and Top-Down GP (2026-12-28)
+
+- **Prop decoupling & UI.** `research/prop_sim.py` is now the firm-agnostic rules engine. It is the minute engine the
+  dashboard uses, and `alpha_direct_sim.py --matrix` calls it (same results). Presets (Alpha Direct $2.5K, Alpha One,
+  FundingPips 2-Step / 1-Step Flex, E8 One / Pro, Blueberry, Personal) only pre-fill editable fields; editing any field
+  makes it Custom. Preset numbers come from the firms' public pages: verify them on the firm's own rulebook. KPI
+  labels, Monte Carlo lines and Live Co-Pilot limit bars render from the active rules. The 2025–2026 seal is enforced
+  by the API (`403`) and by the engine.
+- **Pairs Trading, XAUUSD / EURUSD (`pairs_trading_screen.py`): FAIL / RETIRED.** 518 trades, gross −0.021R,
+  net −0.146R, t −1.87, PF 0.82; random-direction control −0.120R (p 0.62). In prop sim it breached the single-leg
+  cap on 100% of Alpha Direct starts; on FundingPips 2-Step, 79% breached max DD and 0% passed. The script stays
+  available for genuinely cointegrated pairs (USA500IDXUSD, GBPUSD, XAGUSD) if they are downloaded later.
+- **Top-Down Structure & Golden Pocket, XAUUSD (`topdown_structure_gp.py`): FAIL / RETIRED.** 0–3 trades in each of
+  the 8 strict grid variants, all −1R. A loosened diagnostic gave 38 trades at +0.054R, t 1.08: noise. The
+  losing-streak filter resets each week (confirmed).
+
 ## Broker / prop-firm hosting
 
 Keep FundingPips accounts **off cloud VPS / datacenter IPs and VPNs**. Run them from a residential

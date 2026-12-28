@@ -17,7 +17,7 @@ from numba import njit
 from scipy.stats import t as tdist
 
 from backtest import load_m1, max_drawdown_pct, profit_factor, simulate_account
-from msle.features import trading_day_ids
+from msle.features import NY, trading_day_ids
 
 MARKET, LIMIT, STOP = 0, 1, 2
 
@@ -202,11 +202,12 @@ def slug(*parts) -> str:
 
 
 def export_trades(key, label, symbol, source, *, t_in, t_out, side, entry, stop, exit, r, r_gross, cost_r, R, why,
-                  out=None) -> Path:
+                  out=None, extra=None, meta=None) -> Path:
     """Trade-level artifact for the dashboard: <key>.csv (one row per trade) + <key>.json (what it is).
     stop: absolute price (NaN = none); r: net R; r_gross: the same trade on mid prices (its path can differ: a
     stop the bid/ask touches may not be touched by mid); cost_r: the round-trip cost in R (one spread at entry +
-    commission), for cost stress as r - (k - 1) * cost_r; R: 1R in price; why 0 time 1 stop 2 target."""
+    commission), for cost stress as r - (k - 1) * cost_r; R: 1R in price; why 0 time 1 stop 2 target.
+    extra: more per-trade columns (e.g. a pair's second leg, risk_scale); meta: more fields for <key>.json."""
     import pandas as pd                                         # noqa: PLC0415
     out = Path(out or TRADES_DIR)
     t_in = np.asarray(t_in, dtype=np.int64)
@@ -214,10 +215,11 @@ def export_trades(key, label, symbol, source, *, t_in, t_out, side, entry, stop,
     out.mkdir(parents=True, exist_ok=True)
     df = pd.DataFrame({"t_in": t_in, "t_out": np.asarray(t_out, dtype=np.int64), "side": np.asarray(side, dtype=np.int64),
                        "entry": entry, "stop": np.where(np.isfinite(stop), stop, np.nan), "exit": exit, "r": r,
-                       "r_gross": r_gross, "cost_r": cost_r, "R": R, "why": np.asarray(why, dtype=np.int64)})
+                       "r_gross": r_gross, "cost_r": cost_r, "R": R, "why": np.asarray(why, dtype=np.int64),
+                       **(extra or {})})
     df.to_csv(out / f"{key}.csv", index=False)
     meta = {"key": key, "label": label, "symbol": symbol, "source": source, "trades": len(df),
-            "net_R": float(np.mean(r)) if len(df) else None, "generated": datetime.now(UTC).isoformat(timespec="seconds")}
+            "net_R": float(np.mean(r)) if len(df) else None, "generated": datetime.now(UTC).isoformat(timespec="seconds"), **(meta or {})}
     (out / f"{key}.json").write_text(json.dumps(meta, indent=1))
     return out / f"{key}.csv"
 
@@ -233,3 +235,77 @@ def export_res(key, label, symbol, source, tr, a, comm=0.0, out=None) -> Path:
     return export_trades(key, label, symbol, source, t_in=pick["t_in"], t_out=pick["t_out"], side=pick["side"],
                          entry=pick["e"], stop=pick["stop"], exit=pick["x"], r=pick["r"], r_gross=g["r"][keep_g],
                          cost_r=cost_r, R=pick["R"], why=pick["why"], out=out)
+
+
+# ---- shared by the rule-engine screens (pairs_trading_screen, topdown_structure_gp) ---------------------------
+def et_local(ts) -> np.ndarray:
+    """Epoch seconds shifted to New York wall-clock seconds (DST-aware, per hour)."""
+    ts = np.asarray(ts, dtype=np.int64)
+    hours, inv = np.unique(ts // 3600, return_inverse=True)
+    off = np.array([datetime.fromtimestamp(int(x) * 3600, UTC).astimezone(NY).utcoffset().total_seconds()
+                    for x in hours], dtype=np.int64)
+    return ts + off[inv]
+
+
+def et_minute(ts) -> np.ndarray:
+    return (et_local(ts) % 86400) // 60
+
+
+def et_weekday(ts) -> np.ndarray:
+    """Mon 0 .. Sun 6 (ET wall clock)."""
+    return (et_local(ts) // 86400 + 3) % 7
+
+
+def hhmm(s) -> int:
+    h, m = map(int, str(s).split(":"))
+    return h * 60 + m
+
+
+def summary(r, r_gross, cost_r, t_in, years=range(2020, 2025)) -> dict:
+    """Trades, win rate, gross / net R, t, PF, 1.5x cost stress (r - 0.5 cost_r), per-year net R."""
+    r, n = np.asarray(r, dtype=np.float64), len(r)
+    if n < 3:
+        return {"trades": n}
+    t = r.mean() / (r.std(ddof=1) / np.sqrt(n)) if r.std() else np.nan
+    yr = year_of(t_in)
+    return {"trades": n, "win": float((r > 0).mean()), "gross_R": float(np.mean(r_gross)), "net_R": float(r.mean()),
+            "sum_R": float(r.sum()), "t": float(t), "p": float(1 - tdist.cdf(t, n - 1)), "pf": float(profit_factor(r)),
+            "net_R_1.5x": float((r - 0.5 * np.asarray(cost_r)).mean()),
+            **{f"ev_{y}": float(r[yr == y].mean()) if (yr == y).any() else np.nan for y in years},
+            **{f"n_{y}": int((yr == y).sum()) for y in years}}
+
+
+def daily_corr(t_in, r, keys, trades_dir=None) -> dict:
+    """Daily (NY day) summed-R correlation against other exported streams, over days either traded."""
+    import pandas as pd                                         # noqa: PLC0415
+    me = pd.Series(np.asarray(r, dtype=np.float64), index=trading_day_ids(t_in)).groupby(level=0).sum()
+    out = {}
+    for k in keys:
+        p = Path(trades_dir or TRADES_DIR) / f"{k}.csv"
+        if not p.exists():
+            out[k] = None
+            continue
+        df = pd.read_csv(p)
+        o = pd.Series(df["r"].to_numpy(), index=trading_day_ids(df["t_in"].to_numpy())).groupby(level=0).sum()
+        days = me.index.union(o.index)
+        a, b = me.reindex(days, fill_value=0.0), o.reindex(days, fill_value=0.0)
+        out[k] = float(np.corrcoef(a, b)[0, 1]) if a.std() and b.std() else None
+    return out
+
+
+def typed(p: dict, defaults: dict) -> dict:
+    """Cast UI / CLI values to the default's type (2 -> 2.0 for a float), so keys and checks are stable."""
+    out = {}
+    for k, v in p.items():
+        d = defaults.get(k)
+        if v is None or d is None or isinstance(d, str):
+            out[k] = v
+        elif isinstance(d, bool):
+            out[k] = v if isinstance(v, bool) else str(v).lower() in ("1", "true", "yes")
+        elif isinstance(d, int):
+            if float(v) != int(float(v)):
+                raise ValueError(f"{k} must be a whole number")
+            out[k] = int(float(v))
+        else:
+            out[k] = float(v)
+    return out

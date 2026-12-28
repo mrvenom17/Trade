@@ -63,16 +63,18 @@ const defaultOn = (s) => DEFAULT_ON.some((id) => s.key.endsWith(id));
 function shortLabel(s) {
   const r = RULES.find((x) => s.key.includes(x.id));
   if (r) return isBench(s) ? `${r.short.split(" ").slice(0, 2).join(" ")} Bench` : r.short;
-  const pre = { nas100_noise_area: "NA", nas100_ib_ivb: "IB", usdjpy_gotobi: "Goto" }[(s.source || "").replace("_screen", "")] || s.symbol.slice(0, 3);
+  const pre = { nas100_noise_area: "NA", nas100_ib_ivb: "IB", usdjpy_gotobi: "Goto", pairs_trading: "Pair", topdown_structure_gp: "TD" }[(s.source || "").replace("_screen", "")] || s.symbol.slice(0, 3);
   return `${pre} ${s.label.replace(/\(.*?\)/g, "").replace(/^noise area /i, "").trim()}`;     // full, so variants stay distinct
 }
 const SYM = { USATECHIDXUSD: "NAS100" };
+const LEG = { XAUUSD: "XAU", EURUSD: "EUR", USDJPY: "JPY", GBPUSD: "GBP", XAGUSD: "XAG", USATECHIDXUSD: "NAS100", USA500IDXUSD: "SPX500" };
 // research verdicts (README, 2026-12-27), by key suffix
 const VERDICT = [["nas100_noise_area__band_vwap_l_s", "LEAD", "lead"], ["ivb_a_long_buy_stop_stop_opp_1r", "RUNNER-UP", "runner"],
   ["ivb_a_long_buy_stop_stop_opp_2r", "RUNNER-UP", "runner"], ["ib25_limit", "RETIRED", "retired"]];
 const verdict = (s) => VERDICT.find(([k]) => s.key.includes(k));
 const GROUPS = [["five_market_atr", "Five-market ATR rules", null], ["nas100_noise_area", "NAS100 Noise-Area", true],
-  ["nas100_ib_ivb", "NAS100 IB / IVB variants", false]];
+  ["nas100_ib_ivb", "NAS100 IB / IVB variants", false], ["pairs_trading", "Pairs trading", false],
+  ["topdown_structure_gp", "Top-down structure GP", false]];
 // one-click books (equal 0.25% risk): A baseline, B lead, backup with hard stops
 const BOOKS = { A: ["xau_ny_mom", "eurusd_fade_short"], B: ["xau_ny_mom", "eurusd_fade_short", "nas100_noise_area__band_vwap_l_s"],
   K: ["xau_ny_mom", "eurusd_fade_short", "nas100_open_mom"] };
@@ -176,8 +178,9 @@ async function loadStrategies() {
   $("#bench-list").replaceChildren(...bench.map((s) => stratRow(s, false)));
   $("#bench-drawer").hidden = !bench.length;
   $("#bench-count").textContent = bench.length ? `${bench.length} · off by default` : "";
-  const waiting = RULES.filter((r) => !S.strategies.some((s) => s.key.includes(r.id)));
-  $("#waiting-list").replaceChildren(...(waiting.length ? [h("h3", {}, "Waiting for data"), ...waiting.map((r) => h("div", { class: "strat waiting" },
+  const waiting = RULES.filter((r) => !S.strategies.some((s) => s.key.includes(r.id)))
+    .concat((BT.reg?.pairs || []).filter((p) => p.status !== "READY").map((p) => ({ short: `Pair ${p.pair.split("/").map((x) => LEG[x] || x).join("/")}`, symbol: p.pair, why: p.why })));
+  $("#waiting-list").replaceChildren(...(waiting.length ? [h("h3", {}, "Waiting for data"), ...waiting.map((r) => h("div", { class: "strat waiting", title: r.why || "" },
     h("input", { type: "checkbox", class: "switch", disabled: true }),
     h("div", {}, h("div", { class: "name" }, r.short, h("span", { class: "tag waiting" }, "WAITING DATA")), h("small", {}, `${r.symbol.replace("USATECHIDXUSD", "NAS100")} · needs BID+ASK 2020–24`))))] : []));
   renderWeights(true);
@@ -185,7 +188,7 @@ async function loadStrategies() {
 }
 const chosen = () => $$("#tab-lab .strat input.switch:checked").map((x) => x.value);
 function setRiskFill() { const r = $("#risk"); r.style.setProperty("--p", `${((r.value - r.min) / (r.max - r.min)) * 100}%`); }
-$("#risk").addEventListener("input", (e) => { $("#risk-val").textContent = `${Number(e.target.value).toFixed(2)}%`; setRiskFill(); renderWeights(true); });
+$("#risk").addEventListener("input", (e) => { $("#risk-val").textContent = `${Number(e.target.value).toFixed(2)}%`; setRiskFill(); renderWeights(true); syncRisk(Number(e.target.value)); });
 setRiskFill();
 $("#tab-lab").addEventListener("change", (e) => {
   if (e.target.classList.contains("switch")) { $$("#book-seg button").forEach((b) => b.classList.remove("active")); renderWeights(); fillInspectorSelect(); }
@@ -221,7 +224,7 @@ async function runPortfolio(risk, statusEl, btn, bar) {
   statusEl.textContent = "queued…";
   try {
     const { job } = await api("/api/portfolio", { method: "POST", body: { risk, cost_mult: costMult(),
-      start: $("#win-start").value || null, end: $("#win-end").value || null, mc_iters: 10000 } });
+      start: $("#win-start").value || null, end: $("#win-end").value || null, mc_iters: 10000, ruin_pct: gate().ruin } });
     for (;;) {
       await new Promise((r) => setTimeout(r, 300));
       const j = await api(`/api/jobs/${job}`);
@@ -241,7 +244,7 @@ $("#run").addEventListener("click", () => {
   const r = Number($("#risk").value);
   runPortfolio(Object.fromEntries(chosen().map((k) => [k, r])), $("#job-status"), $("#run"), "#run-progress");
 });
-const gatePass = () => { const R = S.result, mc = R?.mc || {}; return !!R && mc.mdd95 <= 6 && mc.ror <= 0.05 && mc.sharpe_p5 > 0 && R.trades >= 100; };
+const gatePass = () => { const R = S.result, mc = R?.mc || {}; return !!R && mc.mdd95 <= gate().mdd && mc.ror <= 0.05 && mc.sharpe_p5 > 0 && R.trades >= 100; };
 const labelOf = (key) => { const s = S.strategies.find((x) => x.key === key); return s ? shortLabel(s) : key; };
 
 function lwcOpts() {
@@ -272,18 +275,22 @@ function equityChart() {
   EQ = { chart, line, uw };
   return EQ;
 }
-async function renderResult() {
+function renderResultKpis() {
   const R = S.result, mc = R.mc || {};
   kpis("#stats", [
     { label: "trades / yr", value: R.trades_per_year, render: (v) => fmt(v, 1) },
     { label: "total return", value: R.total_pct, render: (v) => pct(v, 1), health: R.total_pct > 0 ? "good" : "bad" },
     { label: "annual Sharpe", value: R.sharpe, render: (v) => fmt(v), health: health(R.sharpe, 1, 0) },
     { label: "continuous MDD", value: R.mdd_pct, render: (v) => pct(v), health: health(R.mdd_pct, 6, 8, false) },
-    { label: "worst day · vs 4%", value: R.worst_day_pct, render: (v) => pct(v), health: health(-R.worst_day_pct, 2, 4, false) },
-    { label: "MC MDD95 · gate 6%", value: mc.mdd95, render: (v) => pct(v), health: health(mc.mdd95, 5.5, 6, false) },
-    { label: "risk of ruin · −8%", value: mc.ror, render: (v) => fmt(v, 4), health: health(mc.ror, 0.01, 0.05, false) },
+    ...dayGauge(R.worst_day_pct),
+    { label: `MC MDD95 · gate ${gate().mdd}%`, value: mc.mdd95, render: (v) => pct(v), health: health(mc.mdd95, gate().mdd * 0.9, gate().mdd, false) },
+    { label: `risk of ruin · −${mc.ruin_pct ?? 8}%`, value: mc.ror, render: (v) => fmt(v, 4), health: health(mc.ror, 0.01, 0.05, false) },
     { label: "Sharpe p5", value: mc.sharpe_p5, render: (v) => fmt(v), health: mc.sharpe_p5 > 0 ? "good" : "bad" },
     { label: "promotion gate", value: gatePass() ? "PASS" : "FAIL", health: gatePass() ? "good" : "bad", gate: true }]);
+}
+async function renderResult() {
+  const R = S.result;
+  renderResultKpis();
   const E = equityChart();
   const t0 = R.equity[0]?.time;                         // 45 whitespace bars: room for the first date label at the left edge
   const lead = t0 ? Array.from({ length: 45 }, (_, i) => ({ time: t0 - (45 - i) * 86400 })) : [];
@@ -374,7 +381,8 @@ const dur = (s) => { const hh = Math.floor(s / 3600), mm = Math.round((s % 3600)
 let CC = null;
 async function inspect(t, r) {
   S.sel = [t, r];
-  const tf = S.tf, pad = tf === 5 ? 6 * 3600 : 18 * 3600, dp = t.meta.symbol === "EURUSD" ? 5 : t.meta.symbol === "USDJPY" ? 3 : 2;
+  const leg = t.meta.symbol.split("/")[0];                                      // a pair: leg A's chart and fills
+  const tf = S.tf, pad = tf === 5 ? 6 * 3600 : 18 * 3600, dp = leg === "EURUSD" ? 5 : leg === "USDJPY" ? 3 : 2;
   const start = r.t_in - pad, end = Math.min(r.t_out + pad / 2, 1735689600);
   const cell = (k, v, cls = "") => h("div", {}, h("span", {}, k), h("b", { class: cls }, v));
   $("#ribbon").replaceChildren(
@@ -382,7 +390,7 @@ async function inspect(t, r) {
     cell("entry", fmt(r.entry, dp)), cell("stop", isNum(r.stop) ? fmt(r.stop, dp) : "none", "bad"), cell(`exit · ${["time", "stop", "target"][r.why] ?? ""}`, fmt(r.exit, dp)),
     cell("net R", `${r.r > 0 ? "+" : ""}${fmt(r.r, 3)}`, r.r > 0 ? "good" : "bad"), cell("duration", dur(r.t_out - r.t_in)), cell("cost R", fmt(r.cost_r, 3)));
   let bars;
-  try { bars = await api(`/api/candles?symbol=${t.meta.symbol}&start=${start}&end=${end}&tf=${tf}`); }
+  try { bars = await api(`/api/candles?symbol=${leg}&start=${start}&end=${end}&tf=${tf}`); }
   catch (e) { return toast(e.message, "err"); }
   if (S.sel[1] !== r) return;                                               // a newer click won
   if (!CC) CC = { chart: LWC.createChart($("#candle-chart"), lwcOpts()) };
@@ -406,6 +414,262 @@ async function inspect(t, r) {
   CC.chart.timeScale().fitContent();
 }
 
+
+// ---- account rules + prop simulator (prop-firm agnostic: presets only fill the fields) -------------------------
+const RS = { defaults: null, presets: {}, preset: "", values: {}, gates: { mdd: 6, ruin: 8 } };
+const RV = () => RS.values;
+const gate = () => RS.gates;
+const F = {   // [key, label, kind]
+  acct: [["starting_balance", "starting balance $", "num"], ["eval_phases", "evaluation phases", "sel:0,1,2"], ["phase1_target_pct", "phase 1 target %", "num"],
+    ["phase2_target_pct", "phase 2 target %", "num"], ["min_trading_days", "min trading days", "int"], ["payout_buffer_pct", "payout buffer %", "num"],
+    ["payout_min_profit_pct", "payout min profit %", "num"], ["profit_split_pct", "profit split %", "num"]],
+  dd: [["daily_loss_pct", "daily loss %", "num"], ["daily_reset_utc", "daily reset (UTC)", "time"], ["max_dd_pct", "max drawdown %", "num"],
+    ["dd_mode", "drawdown mode", "dd"], ["trailing_lock_at_start", "trailing floor locks at start", "bool"], ["max_risk_per_asset_pct", "max open loss per asset %", "num"],
+    ["per_asset_safety_cap_usd", "min-lot safety cap $", "num"], ["reopen_cooldown_min", "same asset + side chain (min)", "int"],
+    ["consistency_best_day_pct", "best day ≤ % of profit", "num"], ["daily_profit_cap_usd", "daily profit cap $", "num"]],
+  exec: [["risk_pct", "risk per trade %", "num"], ["cost_stress_mult", "cost stress ×", "num"], ["max_losses_per_day", "max losing trades / day", "int"],
+    ["stop_after_first_win", "stop after first win", "bool"], ["dec_jan_risk_scale", "Dec / Jan risk ×", "num"], ["max_lot", "max lots / position", "num"]],
+  gates: [["mdd", "MC MDD95 gate %", "gnum"], ["ruin", "risk-of-ruin level %", "gnum"]] };
+const SYM_COLS = [["min_lot", "min lot"], ["lot_step", "step"], ["contract_size", "contract"], ["commission_per_lot", "comm $"]];
+function ruleInput(k, kind, v) {
+  if (kind === "bool") return h("input", { type: "checkbox", class: "switch", "data-r": k, checked: !!v });
+  if (kind === "dd" || kind.startsWith("sel:")) {
+    const opts = kind === "dd" ? RS.dd_modes : kind.slice(4).split(",");
+    const sel = h("select", { "data-r": k }, ...opts.map((o) => h("option", { value: o }, String(o).replace(/_/g, " "))));
+    sel.value = String(v); return sel;
+  }
+  if (kind === "time") return h("input", { type: "text", "data-r": k, value: v, pattern: "\\d{1,2}:\\d{2}", "aria-label": k });
+  return h("input", { type: "number", step: "any", min: "0", "data-r": k, "data-kind": kind, value: v ?? 0, "aria-label": k });
+}
+function renderRules() {
+  for (const [g, fields] of Object.entries(F)) {
+    $(`#rules-card [data-group=${g}]`).replaceChildren(...fields.map(([k, label, kind]) =>
+      h("label", {}, h("span", {}, label), ruleInput(k, kind, kind === "gnum" ? RS.gates[k] : RS.values[k]))));
+  }
+  const syms = RS.values.symbols || {};
+  $("#sym-specs").replaceChildren(table([["symbol", ([s]) => SYM[s] || s, "txt"], ...SYM_COLS.map(([c, lab]) => [lab, ([s, v]) =>
+    h("input", { type: "number", step: "any", min: "0", "data-sym": s, "data-c": c, value: v[c], "aria-label": `${s} ${c}` }), "num"])], Object.entries(syms)));
+  $("#rules-badge").textContent = RS.preset || "Custom";
+  $("#rules-badge").className = `tag ${RS.preset ? "ready" : "bench"}`;
+  $("#preset").value = RS.preset;
+  $("#rules-note").textContent = RS.preset ? (RS.presets[RS.preset]?.note || "") : "free edit";
+  if ($("#risk")) syncRisk(null);
+}
+function readRules() {
+  for (const i of $$("#rules-card [data-r]")) {
+    const k = i.dataset.r;
+    const v = i.type === "checkbox" ? i.checked : i.tagName === "SELECT" ? (k === "eval_phases" ? Number(i.value) : i.value)
+      : i.type === "number" ? (i.dataset.kind === "int" ? Math.round(Number(i.value)) : Number(i.value)) : i.value;
+    if (i.dataset.kind === "gnum") RS.gates[k] = Number(i.value); else RS.values[k] = v;
+  }
+  for (const i of $$("#sym-specs input")) RS.values.symbols[i.dataset.sym][i.dataset.c] = Number(i.value);
+}
+function saveRules() { try { localStorage.setItem("msle.rules", JSON.stringify({ preset: RS.preset, values: RS.values, gates: RS.gates })); } catch { /* private mode */ } }
+function applyPreset(name) {
+  const p = RS.presets[name] || {};
+  const v = structuredClone(RS.defaults);
+  for (const [k, x] of Object.entries(p)) if (k !== "note") v[k] = x;
+  v.risk_pct = RS.values.risk_pct ?? v.risk_pct;                       // the risk slider is yours, not the firm's
+  RS.values = v; RS.preset = name;
+  const dd = Number(v.max_dd_pct) || 0;
+  RS.gates = { mdd: dd ? +(dd / 2).toFixed(2) : 6, ruin: dd || 8 };     // gate at half the firm's max DD, ruin at it
+  renderRules(); saveRules(); rulesChanged();
+}
+function rulesChanged() {                                             // every gauge that shows a rule
+  if (S.result) { renderMCStats(); if ($("#tab-mc").classList.contains("active")) renderMC(); refreshStatsLabels(); }
+  if (LIVE) renderLive(LIVE);
+}
+function refreshStatsLabels() { if (S.result) renderResultKpis(); }
+function dayGauge(worst) {
+  const d = Number(RV().daily_loss_pct) || 0;
+  return [{ label: d ? `worst day · vs ${d}% daily` : "worst day · no daily limit", value: worst, render: (v) => pct(v),
+    health: d ? health(-worst, d / 2, d, false) : "neutral" }];
+}
+function syncRisk(v) {
+  const inp = $('#rules-card [data-r="risk_pct"]');
+  if (v === null) { const r = Number(RS.values.risk_pct); if (r >= 0.1 && r <= 0.5 && $("#risk")) { $("#risk").value = r; $("#risk-val").textContent = `${r.toFixed(2)}%`; setRiskFill(); } return; }
+  RS.values.risk_pct = v; if (inp) inp.value = v; saveRules();
+}
+async function initRules() {
+  try {
+    const d = await api("/api/prop/presets");
+    RS.defaults = d.defaults; RS.presets = d.presets; RS.dd_modes = d.dd_modes;
+    $("#preset").replaceChildren(h("option", { value: "" }, "Custom / Free Edit"), ...Object.keys(d.presets).map((n) => h("option", { value: n }, n)));
+    let saved = null;
+    try { saved = JSON.parse(localStorage.getItem("msle.rules") || "null"); } catch { saved = null; }
+    if (saved?.values && Object.keys(saved.values).every((k) => k in d.defaults)) {
+      RS.values = { ...structuredClone(d.defaults), ...saved.values, symbols: { ...d.defaults.symbols, ...saved.values.symbols } };
+      RS.preset = saved.preset || ""; RS.gates = saved.gates || RS.gates; renderRules(); rulesChanged();
+    } else applyPreset("Personal / No Prop Limits");
+  } catch (e) {
+    $("#rules-note").textContent = `prop simulator unavailable (${e.message}): restart the dashboard to load the new endpoints`;
+    RS.values = { daily_loss_pct: 4, max_dd_pct: 12, dd_mode: "static", symbols: {} };
+  }
+}
+$("#preset").addEventListener("change", (e) => { if (e.target.value) applyPreset(e.target.value); else { RS.preset = ""; renderRules(); saveRules(); rulesChanged(); } });
+$("#rules-card").addEventListener("change", (e) => {
+  if (!e.target.matches("[data-r], #sym-specs input")) return;
+  readRules();
+  if (e.target.dataset.r !== "risk_pct") RS.preset = "";             // any rule edit -> Custom
+  else syncRisk(null);
+  e.target.classList.add("changed");
+  $("#rules-badge").textContent = RS.preset || "Custom"; $("#rules-badge").className = `tag ${RS.preset ? "ready" : "bench"}`;
+  $("#preset").value = RS.preset; $("#rules-note").textContent = RS.preset ? (RS.presets[RS.preset]?.note || "") : "free edit";
+  saveRules(); rulesChanged();
+});
+async function poll(job, statusEl, t0) {
+  for (;;) {
+    await new Promise((r) => setTimeout(r, 400));
+    const j = await api(`/api/jobs/${job}`);
+    statusEl.textContent = `job ${job} · ${j.status} · ${((performance.now() - t0) / 1000).toFixed(1)} s`;
+    if (j.status === "error") throw new Error(j.error);
+    if (j.status === "done") return j.result;
+  }
+}
+$("#prop-run").addEventListener("click", async () => {
+  const keys = chosen();
+  if (!keys.length) return toast("Switch on at least one strategy at the left.", "err");
+  readRules();
+  const btn = $("#prop-run"), st = $("#prop-status"), t0 = performance.now();
+  btn.disabled = true; btn.classList.add("busy"); $("#prop-progress").classList.add("on"); $("#prop-stats").classList.add("skeleton");
+  try {
+    const { job } = await api("/api/prop/sim", { method: "POST", body: { keys, rules: RS.values, start: $("#win-start").value || null, end: $("#win-end").value || null } });
+    const r = await poll(job, st, t0);
+    renderProp(r);
+    st.textContent = `done in ${((performance.now() - t0) / 1000).toFixed(1)} s · ${r.starts} starts ${r.first_start} → ${r.last_start} · ${keys.length} strategies`;
+    toast(`Prop sim · ${RS.preset || "custom"} · payout-eligible ${pct(r["payout_%"], 0)} of starts`, "ok");
+  } catch (e) { st.textContent = ""; toast(`Prop sim: ${e.message}`, "err"); }
+  finally { btn.disabled = false; btn.classList.remove("busy"); $("#prop-progress").classList.remove("on"); $("#prop-stats").classList.remove("skeleton"); }
+});
+function renderProp(r) {
+  const L = r.limits, usd0 = (v) => isNum(v) ? `$${Math.round(v).toLocaleString()}` : "—", ph = r.rules.eval_phases;
+  const specs = [];
+  for (let k = 1; k <= ph; k++) specs.push({ label: `phase ${k} passed · ${L["phase_targets_%"][k - 1]}% target`, value: r[`phase${k}_pass_%`], render: (v) => pct(v, 0), health: health(r[`phase${k}_pass_%`], 60, 30) });
+  specs.push({ label: L.payout_target_$ ? `payout-eligible · +${usd0(L.payout_target_$)}${r.rules.consistency_best_day_pct ? `, best day ≤ ${r.rules.consistency_best_day_pct}%` : ""}` : "payout-eligible (no target set)",
+    value: r["payout_%"], render: (v) => pct(v, 0), health: health(r["payout_%"], 60, 30) });
+  specs.push({ label: L.daily_loss_$ ? `daily-loss breach · ${usd0(L.daily_loss_$)}` : "daily-loss breach · off", value: r["breach_daily_%"], render: (v) => pct(v, 1), health: health(r["breach_daily_%"], 2, 10, false) });
+  specs.push({ label: L.max_dd_$ ? `max-DD breach · ${usd0(L.max_dd_$)} ${r.rules.dd_mode.replace(/_/g, " ")}` : "max-DD breach · off", value: r["breach_dd_%"], render: (v) => pct(v, 1), health: health(r["breach_dd_%"], 2, 10, false) });
+  specs.push({ label: L.asset_cap_$ ? `per-asset breach · ${usd0(L.asset_cap_$)}` : "per-asset breach · off", value: r["breach_asset_%"], render: (v) => pct(v, 1), health: health(r["breach_asset_%"], 2, 10, false) });
+  specs.push({ label: ph ? "median days to pass phase 1" : "median days to payout", value: ph ? r.days_to_pass_med : r.days_to_payout_med, render: (v) => fmt(v, 0), health: "neutral" });
+  specs.push({ label: `expected payout · ${r.rules.profit_split_pct}% split`, value: r["expected_payout_$"], render: (v) => usd(v), health: "neutral" });
+  specs.push({ label: "never-stopped account return", value: r["full_return_%"], render: (v) => pct(v, 1), health: r["full_return_%"] > 0 ? "good" : "bad" });
+  specs.push({ label: L.daily_loss_$ ? `worst day $ · limit ${usd0(L.daily_loss_$)}` : "worst day $", value: r["max_day_loss_$"], render: (v) => usd(v), health: L.daily_loss_$ ? health(r["max_day_loss_$"], L.daily_loss_$ * 0.6, L.daily_loss_$, false) : "neutral" });
+  kpis("#prop-stats", specs);
+  $("#prop-out").hidden = false;
+  const c = r.curve || [], S0 = r.rules.starting_balance;
+  const shapes = [{ type: "line", xref: "paper", x0: 0, x1: 1, y0: S0, y1: S0, line: { color: "#5b6679", dash: "dot" } }];
+  if (L.max_dd_$ && r.rules.dd_mode === "static") shapes.push({ type: "line", xref: "paper", x0: 0, x1: 1, y0: S0 - L.max_dd_$, y1: S0 - L.max_dd_$, line: { color: C.bad, dash: "dash" } });
+  Plotly.react("prop-curve", [{ x: c.map((p) => new Date(p.time * 1000)), y: c.map((p) => p.value), mode: "lines", line: { color: "#6d8cff", width: 2 },
+    name: "balance", hovertemplate: "%{x|%Y-%m-%d}: $%{y:,.2f}<extra></extra>" }],
+  layout({ margin: { l: 64, r: 14, t: 26, b: 40 }, title: { text: "never-stopped account · closed balance", font: { size: 11, color: C.muted }, x: 0 },
+    yaxis: { tickprefix: "$" }, shapes }), PCFG);
+  const rows = [["starts", `${r.starts} · ${r.first_start} → ${r.last_start}`], ["open at data end", pct(r["open_%"], 1)],
+    ["breaches by asset", Object.entries(r.breach_by_asset || {}).map(([a, n]) => `${a} ${n}`).join(", ") || "none"],
+    ["median days to payout", fmt(r.days_to_payout_med, 0)], ["median payout $ (at eligibility)", usd(r["payout_$_med"])],
+    ["median best day $ (payouts)", usd(r["best_day_$_med"])], ["trades / yr (full run)", fmt(r.trades_per_yr, 1)], ["net R (full run)", fmt(r.full_net_R, 1)],
+    ["full run: days a per-asset cap was hit", r.full_asset_cap_days], ["full run: daily-loss breach days", r.full_daily_breach_days],
+    ["full run: max-DD breach days", r.full_dd_breach_days], ["full run: profit-cap days", r.full_capped_days],
+    ...Object.keys(r).filter((k) => k.startsWith("open_loss_")).map((k) => [`worst open loss ${k.slice(10, -2)}${L.asset_cap_$ ? ` · cap ${usd0(L.asset_cap_$)}` : ""}`, usd(r[k])])];
+  $("#prop-detail").replaceChildren(table([["", (x) => x[0], "txt"], ["", (x) => x[1], "num"]], rows));
+}
+$("#rules-to-profile").addEventListener("click", async () => {
+  readRules();
+  const v = RS.values, cur = await api("/api/config/account_profile").catch(() => null);
+  if (!cur) return toast("Could not read the account profile.", "err");
+  const doc = { ...cur, name: RS.preset || "Custom rules", balance: v.starting_balance, daily_loss_pct: v.daily_loss_pct, daily_reset_utc: v.daily_reset_utc,
+    trailing_dd_pct: v.max_dd_pct, trailing_lock_at_start: v.trailing_lock_at_start, max_risk_per_asset_pct: v.max_risk_per_asset_pct,
+    per_asset_safety_usd: v.per_asset_safety_cap_usd, asset_reopen_cooldown_min: v.reopen_cooldown_min, consistency_best_day_pct: v.consistency_best_day_pct,
+    payout_buffer_pct: v.payout_buffer_pct, payout_min_profit_pct: v.payout_min_profit_pct, max_lot_per_position: v.max_lot };
+  await saveConfig("account_profile", doc);                            // validated server-side; refused values are shown
+  loadCopilot();
+});
+
+// ---- strategy backtest lab (pairs + top-down GP; async jobs, 2020-2024 only) ----------------------------------
+const BT = { kind: "pairs", reg: null, vals: { pairs: null, topdown: null } };
+const BT_MAIN = { pairs: ["timeframe", "lookback_bars", "entry_z", "exit_z", "stop_z", "use_adf", "adf_pvalue_max", "max_hold_bars", "flat_et", "weekend_flat"],
+  topdown: ["pip_mode", "pip_size", "sl_min_pips", "sl_max_pips", "fib_min", "fib_max", "allow_fast_fib", "entry_mode", "use_volume_filter", "risk_free_at_1r",
+    "defensive_be", "be_trigger_r", "tp_r_normal", "tp_r_dec_jan", "dec_jan_risk_scale", "max_losses_per_day", "stop_after_first_win"] };
+const BT_INT = new Set(["lookback_bars", "max_hold_bars", "swing_lookback", "ltf_swing_lookback", "h1_swing_lookback", "box_confirm_closes",
+  "setup_expiry_bars", "pending_expiry_bars", "tap_expiry_bars", "max_losses_per_day", "sweep_tf"]);
+const BT_SEL = { timeframe: () => BT.reg.timeframes, entry_mode: () => ["pending_stop", "5m_close"], pip_mode: () => ["fixed", "atr_pct"],
+  sl_anchor: () => ["structure", "gp"], sweep_tf: () => [15, 30] };
+async function loadBacktestRegistry() {
+  try { BT.reg = await api("/api/backtest/registry"); }
+  catch (e) { $("#bt-target-note").textContent = `unavailable (${e.message}): restart the dashboard to load the new endpoints`; $("#bt-run").disabled = true; return; }
+  BT.vals = { pairs: structuredClone(BT.reg.pairs_defaults), topdown: structuredClone(BT.reg.topdown_defaults) };
+  renderBT();
+  if (S.strategies.length) loadStrategies().catch(() => {});        // pairs WAITING entries in the sidebar
+}
+function btField(k, v) {
+  const d = (BT.kind === "pairs" ? BT.reg.pairs_defaults : BT.reg.topdown_defaults)[k];
+  let el;
+  if (BT_SEL[k]) { el = h("select", { "data-p": k }, ...BT_SEL[k]().map((o) => h("option", { value: o }, String(o)))); el.value = String(v); }
+  else if (typeof d === "boolean") el = h("input", { type: "checkbox", class: "switch", "data-p": k, checked: !!v });
+  else if (typeof d === "number") el = h("input", { type: "number", step: BT_INT.has(k) ? "1" : "any", "data-p": k, "data-int": BT_INT.has(k) ? "1" : "", value: v });
+  else el = h("input", { type: "text", "data-p": k, value: v ?? "", placeholder: "off" });
+  return h("label", { title: k }, h("span", {}, k.replace(/_/g, " ")), el);
+}
+function renderBT() {
+  if (!BT.reg) return;
+  const v = BT.vals[BT.kind], main = BT_MAIN[BT.kind];
+  $("#bt-form").replaceChildren(...main.map((k) => btField(k, v[k])));
+  $("#bt-more-form").replaceChildren(...Object.keys(v).filter((k) => !main.includes(k)).map((k) => btField(k, v[k])));
+  $("#bt-more").hidden = !Object.keys(v).some((k) => !main.includes(k));
+  const sel = $("#bt-target"), keep = sel.value;
+  const opts = BT.kind === "pairs" ? BT.reg.pairs.map((p) => h("option", { value: p.pair, disabled: p.status !== "READY" || null },
+    `${p.pair.replace("USATECHIDXUSD", "NAS100")}${p.status === "READY" ? "" : " · WAITING DATA"}`)) : BT.reg.topdown_symbols.map((s) => h("option", { value: s }, SYM[s] || s));
+  sel.replaceChildren(...opts);
+  if ([...sel.options].some((o) => o.value === keep && !o.disabled)) sel.value = keep;
+  $("#bt-target-note").textContent = BT.kind === "pairs" ? `${BT.reg.pairs.filter((p) => p.status === "READY").length} of ${BT.reg.pairs.length} pairs have BID+ASK 2020–24 on disk`
+    : "XAUUSD history is bid-only: ask = bid + 0.25 (modelled spread)";
+}
+function readBT() {
+  const v = BT.vals[BT.kind];
+  for (const i of $$("#bt-card [data-p]")) {
+    const k = i.dataset.p, d = (BT.kind === "pairs" ? BT.reg.pairs_defaults : BT.reg.topdown_defaults)[k];
+    v[k] = i.type === "checkbox" ? i.checked : typeof d === "number" ? (i.dataset.int ? Math.round(Number(i.value)) : Number(i.value))
+      : k === "sweep_tf" ? Number(i.value) : (i.value === "" ? null : i.value);
+  }
+  return v;
+}
+$$("#bt-seg button").forEach((b) => b.addEventListener("click", () => {
+  if (BT.reg) readBT();
+  $$("#bt-seg button").forEach((x) => x.classList.toggle("active", x === b));
+  BT.kind = b.dataset.bt; renderBT();
+}));
+$("#bt-reset").addEventListener("click", () => { if (!BT.reg) return; BT.vals[BT.kind] = structuredClone(BT.kind === "pairs" ? BT.reg.pairs_defaults : BT.reg.topdown_defaults); renderBT(); });
+$("#bt-run").addEventListener("click", async () => {
+  if (!BT.reg) return;
+  const params = readBT(), target = $("#bt-target").value, btn = $("#bt-run"), st = $("#bt-status"), t0 = performance.now();
+  if (!target) return toast("No target with data on disk.", "err");
+  btn.disabled = true; btn.classList.add("busy"); $("#bt-progress").classList.add("on");
+  try {
+    const { job } = await api("/api/backtest", { method: "POST", body: { strategy: BT.kind, target, params } });
+    const r = await poll(job, st, t0);
+    renderBTResult(r);
+    st.textContent = `done in ${((performance.now() - t0) / 1000).toFixed(1)} s · ${r.key || ""}`;
+    if (r.file) {
+      const keep = chosen();
+      delete S.trades[r.key];
+      await loadStrategies();
+      $$("#tab-lab .strat input.switch:not(:disabled)").forEach((x) => { x.checked = keep.includes(x.value); });
+      renderWeights(true); fillInspectorSelect();
+      toast(`Exported ${r.key} · ${r.stats.trades} trades · switch it on at the left to add it to a book`, "ok");
+    } else toast(r.status === "READY" ? `${r.stats?.trades ?? 0} trades: too few to export (≥ 3)` : `${r.status}: ${r.why || ""}`, "err");
+  } catch (e) { st.textContent = ""; toast(`Backtest: ${e.message}`, "err"); }
+  finally { btn.disabled = false; btn.classList.remove("busy"); $("#bt-progress").classList.remove("on"); }
+});
+function renderBTResult(r) {
+  $("#bt-out").hidden = false;
+  const st = r.stats || {};
+  const show = (k, v) => typeof v === "number" ? (Number.isInteger(v) ? v : fmt(v, /^(win|p|p_ctrl|adf|exit_|partial|be_share)/.test(k) ? 3 : 3)) : String(v ?? "—");
+  $("#bt-stats").replaceChildren(h("h3", {}, `${r.pair || r.symbol || ""} · ${r.status}`), table([["stat", (x) => x[0], "txt"], ["value", (x) => show(...x), "num"]],
+    Object.entries(st).filter(([, v]) => v !== null && !(typeof v === "number" && Number.isNaN(v)))));
+  const fun = r.funnel ? Object.entries(r.funnel) : [["bars", r.bars], ["ADF gate pass share", r.adf_pass_share]];
+  $("#bt-funnel").replaceChildren(h("h3", {}, r.funnel ? "setup funnel · where setups die" : "pair diagnostics"),
+    table([["stage", (x) => x[0].replace(/_/g, " "), "txt"], ["count", (x) => show(x[0], x[1]), "num"]], fun));
+}
+
 // ---- 2 monte carlo ----------------------------------------------------------------------------------------
 function renderWeights(resetToGlobal = false) {
   const r = Number($("#risk").value);
@@ -424,8 +688,8 @@ function renderMCStats() {
   if (!mc || mc.error) return;
   kpis("#mc-stats", [
     { label: "MDD p50", value: mc.mdd50, render: (v) => pct(v), health: health(mc.mdd50, 4, 6, false) },
-    { label: "MDD p95 · gate 6%", value: mc.mdd95, render: (v) => pct(v), health: health(mc.mdd95, 5.5, 6, false) },
-    { label: "risk of ruin", value: mc.ror, render: (v) => fmt(v, 4), health: health(mc.ror, 0.01, 0.05, false) },
+    { label: `MDD p95 · gate ${gate().mdd}%`, value: mc.mdd95, render: (v) => pct(v), health: health(mc.mdd95, gate().mdd * 0.9, gate().mdd, false) },
+    { label: `risk of ruin · −${mc.ruin_pct ?? 8}%`, value: mc.ror, render: (v) => fmt(v, 4), health: health(mc.ror, 0.01, 0.05, false) },
     { label: "Sharpe p5", value: mc.sharpe_p5, render: (v) => fmt(v), health: mc.sharpe_p5 > 0 ? "good" : "bad" },
     { label: "Sharpe p50", value: mc.sharpe_p50, render: (v) => fmt(v), health: health(mc.sharpe_p50, 1, 0) },
     { label: "final p50", value: mc.final_p50_pct, render: (v) => pct(v, 1), health: mc.final_p50_pct > 0 ? "good" : "bad" }]);
@@ -450,9 +714,11 @@ function renderMC() {
     { x, y: b.p50, mode: "lines", line: { color: "#6d8cff", width: 2.5 }, name: "median", hovertemplate: "median: %{y:.3f}<extra></extra>" }],
   layout({ xaxis: { title: { text: "trading day", standoff: 6 } }, yaxis: { title: { text: "equity (start = 1)", standoff: 8 } },
     shapes: [{ type: "line", xref: "paper", x0: 0, x1: 1, y0: 1, y1: 1, line: { color: "#5b6679", dash: "dot" } }] }), PCFG);
-  const hi = Math.max(14, Math.ceil(Math.max(...mc.mdd) + 1));
-  const lines = [vline(mc.mdd95, C.text, `p95 ${mc.mdd95.toFixed(2)}%`, 0), vline(6, C.warn, "6% gate", 1), vline(8, C.bad, "8% ruin", 2),
-    vline(12, "#a78bfa", "12% FundingPips", 0, true)];
+  const G = gate(), V = RV(), ddp = Number(V.max_dd_pct) || 0, ru = mc.ruin_pct ?? 8;
+  const hi = Math.max(Math.ceil(Math.max(...mc.mdd, G.mdd, ru, ddp) + 1), 6);
+  const lines = [vline(mc.mdd95, C.text, `p95 ${mc.mdd95.toFixed(2)}%`, 0), vline(G.mdd, C.warn, `${G.mdd}% gate`, 1)];
+  if (ru !== ddp) lines.push(vline(ru, C.bad, `${ru}% ruin`, 2));
+  if (ddp > 0) lines.push(vline(ddp, "#a78bfa", `${ddp}% max DD · ${RS.preset || "custom"}`, 0, true));
   Plotly.react("mdd-hist", [{ type: "histogram", x: mc.mdd, xbins: { start: 0, end: hi, size: hi / 90 }, marker: { color: "rgba(109,140,255,0.85)", line: { width: 0 } },
     hovertemplate: "MDD %{x:.2f}%: %{y} paths<extra></extra>" }],
   layout({ bargap: 0.04, xaxis: { title: { text: "max drawdown %", standoff: 6 }, range: [0, hi] }, yaxis: { title: { text: "paths", standoff: 8 } },
@@ -508,11 +774,14 @@ function renderLive(L) {
   $("#live-meta").replaceChildren(...kv([["broker / pid", `${L.broker ?? "—"} / ${L.engine_pid ?? "—"}`], ["gatekeeper", s.state], ["strategy", s.strategy],
     ["equity", money(s.equity)], ["balance", money(s.balance)], ["last tick", s.tick ? `${s.tick.bid} / ${s.tick.ask}` : "—"],
     ["snapshot", L.snapshot_stale ? "stale (engine stopped)" : "live"]]));
-  const lim = L.limits || {}, fpD = lim.fp_daily_pct ?? 4, fpS = lim.fp_static_pct ?? 12;
+  const lim = L.limits || {}, V = RV(), fpD = Number(V.daily_loss_pct) || 0, fpS = Number(V.max_dd_pct) || 0;
   const base = s.baseline, init = s.initial_balance, eqv = s.equity;
+  $("#limits-src").textContent = `${RS.preset || "custom rules"} · from the rules panel`;
   $("#limit-bars").replaceChildren(
-    limit("daily loss", lim.daily_used_pct, fpD, isNum(base) && isNum(eqv) ? eqv - base * (1 - fpD / 100) : null),
-    limit("static loss from initial balance", lim.static_used_pct, fpS, isNum(init) && isNum(eqv) ? eqv - init * (1 - fpS / 100) : null),
+    fpD ? limit("daily loss", lim.daily_used_pct, fpD, isNum(base) && isNum(eqv) ? eqv - base * (1 - fpD / 100) : null)
+      : h("div", { class: "muted small" }, "daily loss limit: off"),
+    fpS ? limit(`loss from initial balance · max DD ${V.dd_mode.replace(/_/g, " ")}`, lim.static_used_pct, fpS, isNum(init) && isNum(eqv) ? eqv - init * (1 - fpS / 100) : null)
+      : h("div", { class: "muted small" }, "max drawdown limit: off"),
     h("div", { class: "muted small" }, `gatekeeper floors · daily ${fmt(lim.gk_daily_floor)} · overall ${fmt(lim.gk_overall_floor)}`));
   const k = L.locks;
   $("#locks").replaceChildren(...kv([["kill", k.kill_reason ? h("span", { class: "bad" }, k.kill_reason) : h("span", { class: "good" }, "none")],
@@ -796,8 +1065,10 @@ $$(".tab").forEach((t) => [...t.querySelectorAll(".card, .kpis")].forEach((c, i)
   c.classList.add("reveal"); c.style.setProperty("--i", i);
   c.addEventListener("animationend", (e) => { if (e.target === c) c.classList.remove("reveal"); }, { once: true });   // let :hover transform work afterwards
 }));
-kpis("#stats", ["trades / yr", "total return", "annual Sharpe", "continuous MDD", "worst day · vs 4%", "MC MDD95 · gate 6%", "risk of ruin · −8%", "Sharpe p5", "promotion gate"]
+initRules();
+kpis("#stats", ["trades / yr", "total return", "annual Sharpe", "continuous MDD", dayGauge(0)[0].label, `MC MDD95 · gate ${gate().mdd}%`, `risk of ruin · −${gate().ruin}%`, "Sharpe p5", "promotion gate"]
   .map((label) => ({ label, value: "—" })));
+loadBacktestRegistry();
 $("#stats").classList.add("skeleton");
 moveInk();
 connectLive();

@@ -67,6 +67,39 @@
     </aside>
     <div class="stack">
       <div id="stats" class="kpis"></div>
+      <div class="card" id="rules-card">
+        <h2>Account rules &amp; prop simulator <span id="rules-badge" class="tag bench">Custom</span>
+          <small id="rules-note"></small>
+          <span class="rules-head"><label class="muted small" for="preset">preset · fills the fields, nothing locked</label>
+            <select id="preset"><option value="">Custom / Free Edit</option></select></span></h2>
+        <div class="rules-grid">
+          <fieldset><legend>Account &amp; evaluation</legend><div class="form" data-group="acct"></div></fieldset>
+          <fieldset><legend>Drawdown &amp; risk rules <small>0 = off</small></legend><div class="form" data-group="dd"></div></fieldset>
+          <fieldset><legend>Execution &amp; session</legend><div class="form" data-group="exec"></div>
+            <legend class="sub">Monte Carlo gates <small>(dashboard)</small></legend><div class="form" data-group="gates"></div></fieldset>
+          <fieldset class="syms"><legend>Symbols <small>lots · contract · extra commission $/lot (on top of the screens' modelled costs)</small></legend><div id="sym-specs" class="table-x"></div></fieldset>
+        </div>
+        <div class="row prop-actions"><button id="prop-run" class="primary"><span>Run prop simulation</span></button>
+          <button id="rules-to-profile" title="maps these rules onto config/account_profile.json (validated, audited)">Copy to Co-Pilot profile…</button>
+          <span id="prop-status" class="muted small mono"></span></div>
+        <div class="indet" id="prop-progress"><i></i></div>
+        <div id="prop-stats" class="kpis"></div>
+        <div class="grid two prop-out" id="prop-out" hidden><div id="prop-curve" class="plot"></div><div id="prop-detail" class="table-x"></div></div>
+        <p class="muted small note">Uses the strategies switched on at the left, each at <b>risk per trade</b> (synced with the slider), inside the Window.
+          Minute engine: every rule checked on each M1 bar at its worst mark; rolling Monday starts + one never-stopped account. Presets are starting
+          points from the firms' public pages: verify every number on the firm's own rulebook.</p>
+      </div>
+      <div class="card" id="bt-card">
+        <h2>Strategy backtest lab <small>2020–2024 only · trade files land in research/out/trades</small>
+          <span class="seg" id="bt-seg"><button data-bt="pairs" class="active">Pairs trading</button><button data-bt="topdown">Top-down structure GP</button></span></h2>
+        <div class="row"><label class="muted small" for="bt-target">target</label><select id="bt-target"></select><span id="bt-target-note" class="muted small"></span></div>
+        <div id="bt-form" class="bt-form"></div>
+        <details class="drawer" id="bt-more"><summary>All parameters</summary><div id="bt-more-form" class="bt-form"></div></details>
+        <div class="row prop-actions"><button id="bt-run" class="primary"><span>Re-run Strategy Backtest</span></button>
+          <button id="bt-reset">Defaults</button><span id="bt-status" class="muted small mono"></span></div>
+        <div class="indet" id="bt-progress"><i></i></div>
+        <div class="grid two" id="bt-out" hidden><div id="bt-stats" class="table-x"></div><div id="bt-funnel" class="table-x"></div></div>
+      </div>
       <div class="card"><h2>Equity &amp; underwater <small>fixed fractional · overlapping positions · booked at exit</small></h2><div id="equity-chart" class="chart tall"></div></div>
       <div class="grid two">
         <div class="card"><h2>Monthly return %</h2><div id="heatmap" class="plot"></div></div>
@@ -156,7 +189,7 @@
         <dl id="live-meta" class="kv"></dl>
       </div>
       <div class="card">
-        <h2>Loss limits <small>FundingPips</small></h2>
+        <h2>Loss limits <small id="limits-src">active rules</small></h2>
         <div id="limit-bars"></div>
       </div>
       <div class="card">

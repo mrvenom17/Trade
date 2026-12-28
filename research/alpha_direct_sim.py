@@ -48,7 +48,6 @@ BOOKS = {"lead B": ("#1 XAU", "#4 EUR", "NA US100"), "backup": ("#1 XAU", "#4 EU
          "NO_GOLD_3_NA": ("#4 EUR", "NA US100", "IVB-A US100"),
          "NO_GOLD_3_OPEN": ("#4 EUR", "#2 US100", "IVB-A US100")}
 ASSETS = {"XAUUSD": "XAU", "EURUSD": "EUR", "USATECHIDXUSD": "US100"}
-CHAIN_S = 600                                                     # 10-minute same asset + side chain
 
 
 def alpha_day(t):
@@ -240,164 +239,37 @@ def cap_diag(tr, risk_pct, cap):
             "days_to_payout_med": np.median([o["days"] for o in pay]) if pay else np.nan}
 
 
-# ---- minute engine: per-asset $25 open loss as a hard breach (--matrix) ----------------------------------------
+# ---- minute engine: per-asset $25 open loss as a hard breach (--matrix): research/prop_sim.py -------------------
+def alpha_rules(risk_pct, cap, contract) -> dict:
+    """prop_sim rules for this account (its "Alpha Direct $2.5K" preset) at risk_pct, daily cap, contracts."""
+    import prop_sim                                                              # noqa: PLC0415
+    return prop_sim.rules_of({"risk_pct": risk_pct, "daily_profit_cap_usd": cap if np.isfinite(cap) else 0.0,
+                              "symbols": {s: {"contract_size": c} for s, c in contract.items()}}, "Alpha Direct $2.5K")
+
+
 def minute_paths(contract, names) -> pd.DataFrame:
-    """Per trade, 1-lot P&L at each M1 bar it is open: `close` (bar close; last = the export's net) and `worst`
-    (bar low for longs at bid, bar high for shorts at ask), with the export's costs beyond the fills.
-    Catastrophe-stop streams exit at -cat x R on the first bar whose worst reaches it."""
-    rows, data = [], {}
-    for name in names:
-        key, sym, cat = STREAMS[name]
-        df = pd.read_csv(OUT / "trades" / f"{key}.csv")
-        assert df["t_out"].max() < SEAL, "2025+ must stay sealed"
-        a, c = data.setdefault(sym, fm.load(sym)), contract[sym]
-        for t_in, t_out, side, e, x, r, R in df[["t_in", "t_out", "side", "entry", "exit", "r", "R"]].itertuples(False):
-            p = np.searchsorted(a["ts"], t_in)
-            q = max(np.searchsorted(a["ts"], t_out), p + 1)
-            extra = r * R - (x - e) * side
-            close = ((a["bid_c"] if side > 0 else a["ask_c"])[p:q] - e) * side + extra
-            worst = ((a["bid_l"] if side > 0 else a["ask_h"])[p:q] - e) * side + extra
-            final = r * R
-            if cat and (hit := np.flatnonzero(worst <= -cat * R)).size:
-                k = hit[0]
-                close, worst, final, r, t_out = close[:k + 1], worst[:k + 1], -cat * R, -cat, a["ts"][p + k] + 60
-            close[-1] = final
-            worst = np.minimum(worst, close)
-            rows.append({"name": name, "asset": ASSETS[sym], "side": side, "t_in": t_in, "t_out": t_out,
-                         "risk_1lot": (cat or 1.0) * R * c, "R1": R * c, "ts": a["ts"][p:p + len(close)],
-                         "close": close * c, "worst": worst * c})
-    tr = pd.DataFrame(rows).sort_values("t_in").reset_index(drop=True)
-    tr["day"] = alpha_day(tr["t_in"])
-    assert (tr["day"] == alpha_day(tr["t_out"])).all(), "a trade spans a 22:01 UTC reset"
+    """prop_sim.book of the named streams (1-lot $ marks per M1 bar), with this script's stream names."""
+    import prop_sim                                                              # noqa: PLC0415
+    tr = prop_sim.book({STREAMS[n][0]: 0.25 for n in names}, alpha_rules(0.25, np.inf, contract))
+    tr["asset"] = tr["sym"].map(ASSETS)
+    tr["name"] = tr["name"].map({STREAMS[n][0]: n for n in names})
     return tr
 
 
-def day_sim(trades, lots, cap):
-    """One Alpha day at fixed lots. Returns closes, cap fired, the minute grid, equity e (worst marks) and realized
-    b paths vs the day's start, the first bar each asset's open loss reaches $25 and the first daily-loss bar.
-    Asset open loss = losing open positions only (no netting with winners) + realized losses chained to an open
-    position by the 10-minute same asset + side rule."""
-    keep = [(t, lo) for t, lo in zip(trades, lots) if lo]
-    if not keep:
-        return None
-    grid = np.unique(np.concatenate([t.ts for t, _ in keep]))
-    n = len(grid)
-
-    def dense(i, v):                                              # forward-fill across the other assets' minutes
-        out = np.full(i[-1] - i[0] + 1, np.nan)
-        out[i - i[0]] = v
-        return pd.Series(out).ffill().to_numpy()
-
-    legs = []
-    for t, lo in keep:
-        i = np.searchsorted(grid, t.ts)
-        legs.append({"t": t, "lo": lo, "i0": i[0], "i1": i[-1], "c": dense(i, t.close * lo), "w": dense(i, t.worst * lo)})
-    fired = False
-    if np.isfinite(cap):                                          # cap on closed + floating at bar closes
-        tot = np.zeros(n)
-        for g in legs:
-            tot[g["i0"]:g["i1"] + 1] += g["c"]
-            tot[g["i1"] + 1:] += g["c"][-1]
-        if (hit := np.flatnonzero(tot >= cap)).size:
-            k, fired = hit[0], True
-            legs = [g for g in legs if g["i0"] <= k]
-            for g in legs:
-                if g["i1"] > k:                                   # closed at that bar's close
-                    g["c"], g["w"], g["i1"] = g["c"][:k - g["i0"] + 1], g["w"][:k - g["i0"] + 1].copy(), k
-                    g["w"][-1] = g["c"][-1]
-    e, b = np.zeros(n), np.zeros(n)
-    loss = {}
-    last_close = {}                                                   # (asset, side) -> (t_close, chained loss)
-    for g in sorted(legs, key=lambda g: g["t"].t_in):
-        t, fin = g["t"], g["c"][-1]
-        e[g["i0"]:g["i1"] + 1] += g["w"]
-        e[g["i1"] + 1:] += fin
-        b[g["i1"]:] += fin
-        key = (t.asset, t.side)
-        prev = last_close.get(key)
-        chain = prev[1] if prev and 0 <= t.t_in - prev[0] <= CHAIN_S else 0.0
-        la = loss.setdefault(t.asset, np.zeros(n))
-        la[g["i0"]:g["i1"] + 1] += np.maximum(0.0, -g["w"]) + chain
-        t_close = grid[g["i1"]] + 60
-        if not prev or t_close >= prev[0]:
-            last_close[key] = (t_close, chain + max(0.0, -fin))
-    first = lambda m: int(np.argmax(m)) if m.any() else None          # noqa: E731
-    return {"closes": sorted((grid[g["i1"]] + 60, g["c"][-1], g["c"][-1] / g["lo"] / g["t"].R1) for g in legs),
-            "fired": fired, "grid": grid, "e": e, "b": b, "emin": e.min(), "bmax": b.max(),
-            "asset_max": {a: v.max() for a, v in loss.items()},
-            "asset_hit": {a: first(v >= ASSET_CAP) for a, v in loss.items()}, "daily_hit": first(e <= -DAILY)}
-
-
-def matrix_row(tr, risk_pct, cap, label):
-    """204 rolling starts + one full 2020-2024 account (sized on the day's start balance; every check per minute)."""
-    days = [(d, list(g.itertuples())) for d, g in tr.groupby("day")]
-    first_t = np.array([ts[0].t_in for _, ts in days])
-    memo = {}
-
-    def play(bal, d, ts):
-        lots = tuple(float(lots_for(risk_pct / 100 * bal, np.array([t.risk_1lot]))[0][0]) for t in ts)
-        if (d, lots) not in memo:
-            memo[(d, lots)] = day_sim(ts, lots, cap)
-        return memo[(d, lots)]
-
-    def account(i0, stop):
-        bal, hwm, best, t100, n, net_r, worst_day, amax = START, START, 0.0, None, 0, 0.0, 0.0, {}
-        hits = 0                                                      # full run: days with a $25 per-asset hit
-        for d, ts in days[i0:]:
-            o = play(bal, d, ts)
-            if o is None:
-                continue
-            ds = bal
-            for a, v in o["asset_max"].items():
-                amax[a] = max(amax.get(a, 0.0), v)
-            worst_day = min(worst_day, o["emin"])
-            hits += any(i is not None for i in o["asset_hit"].values())
-            if stop:
-                ev = [(i, f"asset {a}") for a, i in o["asset_hit"].items() if i is not None]
-                if o["daily_hit"] is not None:
-                    ev.append((o["daily_hit"], "daily"))
-                if ds + o["emin"] < min(max(hwm, ds + o["bmax"]) - TRAIL, START):
-                    fl = np.minimum(np.maximum(hwm, ds + np.maximum.accumulate(o["b"])) - TRAIL, START)
-                    if (m := ds + o["e"] < fl).any():
-                        ev.append((int(np.argmax(m)), "trailing"))
-                if ev:
-                    i, why = min(ev)
-                    return {"end": why, "t": o["grid"][i], "t100": t100, "amax": amax, "worst_day": worst_day}
-            for _, pnl, r in o["closes"]:
-                n, net_r = n + 1, net_r + r
-            bal = ds + o["b"][-1]
-            hwm, best = max(hwm, ds + o["bmax"]), max(best, o["b"][-1])
-            prof, t_last = bal - START, o["closes"][-1][0]
-            if prof >= TARGET and t100 is None:
-                t100 = t_last
-            if stop and prof >= TARGET and best <= BEST_DAY * prof:
-                return {"end": "payout", "t": t_last, "t100": t100, "best": best, "amax": amax, "worst_day": worst_day}
-        return {"end": "open", "t": None, "t100": t100, "bal": bal, "n": n, "net_r": net_r, "amax": amax,
-                "worst_day": worst_day, "hits": hits}
-
-    full = account(0, stop=False)
-    res = []
-    for s in pd.date_range("2020-02-03", "2023-12-25", freq="W-MON", tz="UTC"):
-        o = account(int(np.searchsorted(first_t, int(s.timestamp()))), stop=True)
-        o["days"] = (o["t"] - s.timestamp()) / 86400 if o["t"] else np.nan
-        o["d100"] = (o["t100"] - s.timestamp()) / 86400 if o["t100"] else np.nan
-        res.append(o)
-    ends = pd.Series([o["end"] for o in res])
-    pay = [o for o in res if o["end"] == "payout"]
-    amax = {a: max([o["amax"].get(a, 0.0) for o in res] + [full["amax"].get(a, 0.0)]) for a in ASSETS.values()}
+def matrix_row(names, risk_pct, cap, label, contract):
+    """204 rolling starts + one full 2020-2024 account via prop_sim (sized on the day's start balance; every
+    check per minute), in this script's column names."""
+    import prop_sim                                                              # noqa: PLC0415
+    o = prop_sim.run({STREAMS[n][0]: risk_pct for n in names}, alpha_rules(risk_pct, cap, contract))
     row = {"book": label, "risk_pct": risk_pct, "cap_$": cap if np.isfinite(cap) else "none",
-           "return_$": full["bal"] - START, "return_%": (full["bal"] / START - 1) * 100, "trades/yr": full["n"] / 5,
-           "net_R": full["net_r"], "payout_%": (ends == "payout").mean() * 100,
-           "asset$25_%": ends.str.startswith("asset").mean() * 100, "daily$75_%": (ends == "daily").mean() * 100,
-           "trail$125_%": (ends == "trailing").mean() * 100, "open_%": (ends == "open").mean() * 100,
-           "full_run_$25_days": full["hits"],
-           **{f"open_loss_{a}_$": amax[a] for a in ASSETS.values()},
-           "max_day_loss_$": -min(min(o["worst_day"] for o in res), full["worst_day"]),
-           "best_day_$_med": np.median([o["best"] for o in pay]) if pay else np.nan,
-           "d_to_+$100_med": np.nanmedian([o["d100"] for o in res]) if ends.notna().any() else np.nan,
-           "d_to_payout_med": np.median([o["days"] for o in pay]) if pay else np.nan}
-    by_asset = ends[ends.str.startswith("asset")].str.split().str[1].value_counts().to_dict()
-    return row, by_asset
+           "return_$": o["full_return_$"], "return_%": o["full_return_%"], "trades/yr": o["full_trades"] / 5,
+           "net_R": o["full_net_R"], "payout_%": o["payout_%"], "asset$25_%": o["breach_asset_%"],
+           "daily$75_%": o["breach_daily_%"], "trail$125_%": o["breach_dd_%"], "open_%": o["open_%"],
+           "full_run_$25_days": o["full_asset_cap_days"],
+           **{f"open_loss_{a}_$": o.get(f"open_loss_{a}_$", 0.0) for a in ASSETS.values()},
+           "max_day_loss_$": o["max_day_loss_$"], "best_day_$_med": o["best_day_$_med"],
+           "d_to_+$100_med": o["days_to_target_med"], "d_to_payout_med": o["days_to_payout_med"]}
+    return row, o["breach_by_asset"]
 
 
 def main():
@@ -434,15 +306,14 @@ def main():
         return
     if args.matrix:
         pd.set_option("display.width", 320, "display.max_columns", 40, "display.float_format", "{:.2f}".format)
-        trs = {b: minute_paths(contract, BOOKS[b]) for b in dict.fromkeys(books + ["EUR+#2"])}
         rows, why = [], []
         for book in books:
             for rp in risks:
                 for cap in (np.inf, 14.5, 18.0):
-                    r, b = matrix_row(trs[book], rp, cap, book)
+                    r, b = matrix_row(BOOKS[book], rp, cap, book, contract)
                     rows.append(r)
                     why.append({"book": book, "risk_pct": rp, "cap_$": r["cap_$"], **b})
-        r, b = matrix_row(trs["EUR+#2"], 0.35, 18.0, "EUR+#2 (leader)")
+        r, b = matrix_row(BOOKS["EUR+#2"], 0.35, 18.0, "EUR+#2 (leader)", contract)
         rows.append(r)
         why.append({"book": "EUR+#2 (leader)", "risk_pct": 0.35, "cap_$": 18.0, **b})
         print("== $2,500 Alpha Direct matrix: 204 rolling Monday starts 2020-02..2023-12 + one full 2020-2024 account. "
@@ -456,10 +327,10 @@ def main():
         print(w.to_string(index=False) if len(w.columns) > 3 else "no $25 per-asset breach in any cell")
         df = pd.DataFrame(rows)
         df.to_csv(OUT / f"alpha_direct_matrix_{'_'.join(books)}.csv", index=False)
-        if "ALL7" not in trs:
+        if "ALL7" not in books:
             return
         print("\n== 0.01 min-lot distortion at $2,500 (trades per asset in ALL7, sized on $2,500) ==")
-        t7 = trs["ALL7"]
+        t7 = minute_paths(contract, BOOKS["ALL7"])
         dist = []
         for rp in (0.10, 0.15):
             for a, g in t7.groupby("asset"):

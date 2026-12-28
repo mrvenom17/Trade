@@ -67,6 +67,25 @@ class PortfolioReq(Model):
     start: date | None = None
     end: date | None = None
     mc_iters: Annotated[int, Field(ge=100, le=10_000)] = 10_000
+    ruin_pct: Annotated[float, Field(ge=0.5, le=50.0)] = 8.0
+
+
+Scalar = float | int | bool | str | None
+
+
+class PropReq(Model):
+    keys: Annotated[list[Annotated[str, Field(max_length=200)]], Field(min_length=1, max_length=20)]
+    preset: Annotated[str, Field(max_length=80)] | None = None
+    rules: Annotated[dict[str, Scalar | dict[str, dict[str, float]]], Field(max_length=60)] = {}
+    risk: dict[str, Annotated[float, Field(gt=0, le=5)]] = {}
+    start: date | None = None
+    end: date | None = None
+
+
+class BacktestReq(Model):
+    strategy: Literal["pairs", "topdown"]
+    target: Annotated[str, Field(pattern=r"^[A-Z0-9]{3,16}(/[A-Z0-9]{3,16})?$")]
+    params: Annotated[dict[str, Scalar], Field(max_length=80)] = {}
 
 
 class PauseReq(Model):
@@ -174,7 +193,58 @@ def create_app(journal: str | None = None, trades_dir: Path = rb.TRADES, data_di
         for k in req.risk:
             guarded(rb.trades, k, trades_dir)                 # unknown or sealed -> refused before queueing
         jid = jobs.submit("portfolio", lambda: jsafe(rb.portfolio(req.risk, req.cost_mult, req.start, req.end,
-                                                                  req.mc_iters, trades_dir)))
+                                                                  req.mc_iters, trades_dir, ruin_pct=req.ruin_pct)))
+        return {"job": jid}
+
+    # ---- prop-firm-agnostic simulator + strategy backtests (2020-2024 only) ------------------------------------
+    @app.get("/api/prop/presets")
+    def prop_presets():
+        ps = rb.research("prop_sim")
+        return jsafe({"defaults": ps.RULES, "presets": ps.PRESETS, "dd_modes": ps.DD_MODES})
+
+    @app.post("/api/prop/sim")
+    def prop_sim(req: PropReq):
+        guarded(rb.check_open, req.start, req.end)
+        ps = rb.research("prop_sim")
+        if req.preset is not None and req.preset not in ps.PRESETS:
+            raise HTTPException(422, f"unknown preset {req.preset}")
+        rules = guarded(ps.rules_of, req.rules, req.preset)
+        for k in req.keys:
+            guarded(rb.trades, k, trades_dir)                 # unknown or sealed -> refused before queueing
+        ts = lambda d: int(datetime.combine(d, datetime.min.time(), UTC).timestamp()) if d else None  # noqa: E731
+        risk = {k: req.risk.get(k) for k in req.keys}
+        jid = jobs.submit("prop_sim", lambda: jsafe(ps.run(risk, rules, ts(req.start), ts(req.end), trades_dir, data_dir)))
+        return {"job": jid}
+
+    @app.get("/api/backtest/registry")
+    def backtest_registry():
+        pr, td = rb.research("pairs_trading_screen"), rb.research("topdown_structure_gp")
+        return jsafe({"pairs": pr.status(), "pairs_defaults": pr.DEFAULTS, "timeframes": list(pr.TF),
+                      "topdown_defaults": td.DEFAULTS,
+                      "topdown_symbols": [s for s in ("XAUUSD", "EURUSD", "USATECHIDXUSD", "USDJPY") if not pr._peek(s)]})
+
+    @app.post("/api/backtest")
+    def backtest(req: BacktestReq):
+        if any(isinstance(v, str) and len(v) > 40 for v in req.params.values()):
+            raise HTTPException(422, "parameter values must be short")
+        if req.strategy == "pairs":
+            pr = rb.research("pairs_trading_screen")
+            reg = {r["pair"]: r for r in pr.status()}
+            if req.target not in reg:
+                raise HTTPException(422, f"unknown pair {req.target}; registered: {', '.join(reg)}")
+            if reg[req.target]["status"] != "READY":
+                raise HTTPException(409, f"{req.target}: WAITING DATA ({reg[req.target]['why']})")
+            if unknown := set(req.params) - set(pr.DEFAULTS):
+                raise HTTPException(422, f"unknown parameters {sorted(unknown)}")
+            a, b = req.target.split("/")
+            fn = lambda: pr.run(a, b, req.params, out_dir=trades_dir)                         # noqa: E731
+        else:
+            td = rb.research("topdown_structure_gp")
+            guarded(td.check, req.params)
+            if rb.research("pairs_trading_screen")._peek(req.target):
+                raise HTTPException(409, f"{req.target}: WAITING DATA (no 2020-2024 M1)")
+            fn = lambda: td.run(req.params, req.target, out_dir=trades_dir)                     # noqa: E731
+        jid = jobs.submit(f"backtest_{req.strategy}", lambda: jsafe(fn()))
         return {"job": jid}
 
     @app.get("/api/jobs/{jid}")
