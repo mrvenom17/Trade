@@ -802,7 +802,8 @@ function renderLive(L) {
 const CP = { seen: new Set(), alerts: false, last: null };
 const usd = (v) => isNum(v) ? `$${Number(v).toFixed(2)}` : "—";
 const hm = (s) => { if (!isNum(s)) return "—"; s = Math.max(0, s); const hh = Math.floor(s / 3600), mm = Math.floor((s % 3600) / 60); return `${hh}h ${String(mm).padStart(2, "0")}m`; };
-const RULE_NAME = { xau_ny_mom: "#1 XAU Mom", eurusd_fade_short: "#4 EUR Fade", noise_area: "NA band+VWAP L/S", nas100_open_mom: "#2 NAS100" };
+const RULE_NAME = { xau_ny_mom: "#1 XAU Mom", eurusd_fade_short: "#4 EUR Fade", noise_area: "NA band+VWAP L/S", nas100_open_mom: "#2 NAS100",
+  usdjpy_lon_trend_mom: "#7 JPY Trend", gotobi_postfix_short: "Gotobi JPY Short" };
 function meter(label, used, cap, detail) {
   const share = isNum(used) && cap ? Math.max(0, used) / cap : 0, lvl = share > 0.85 ? "bad" : share > 0.6 ? "warn" : "";
   return h("div", { class: "meter" }, h("div", { class: "top" }, h("span", {}, label), h("span", { class: "mono" }, detail)),

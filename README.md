@@ -351,6 +351,58 @@ Every book passes the Monte Carlo gate and stays far inside FundingPips' 4% dail
   the 8 strict grid variants, all −1R. A loosened diagnostic gave 38 trades at +0.054R, t 1.08: noise. The
   losing-streak filter resets each week (confirmed).
 
+### Track 3: USDJPY verdicts and the pre-holdout book (2026-12-30)
+
+USDJPY 2020–2024 is on disk: 1.86M M1 bars, real BID+ASK, median spread 0.5 pip. All results below are 2020–2024
+only, rules un-tuned; 2025–2026 stays sealed.
+
+**PASS / promoted (Co-Pilot alert-only, `USDJPY.pro`):**
+- **Gotobi postfix short, 20-pip hard stop** (`usdjpy_gotobi_screen.py`): 380 trades, +0.134R, t 4.45, PF 1.89,
+  5/5 years, random control p 0.000. The same short on ordinary Tokyo days is flat (+0.017R, t 0.81), so the
+  edge is specific to Gotobi days. Sell at the 09:55 JST (00:55 UTC, 06:25 IST) bar open, exit 10:20 JST.
+- **#7 USDJPY London trend** (`five_market_atr_screen.py`): 195 trades, +0.177R, t 2.50, 5/5 years, balanced
+  long / short (+0.14R / +0.22R), standalone MDD95 4.06% (passes the 6% gate).
+
+**RETIRED:** Gotobi prefix long (+0.059R, 2024 negative, swap not modelled); #3 USDJPY breakout (+0.298R but a
++0.100R random control, i.e. the 2020–2024 USDJPY uptrend; 59.3% per-asset breach on Alpha Direct); #8 NAS follows
+USDJPY (MDD95 9.2%); EURUSD/USDJPY pair (−0.054R, 16% ADF pass).
+
+Daily correlation of the new streams with #1, #2, #4 and each other is at most 0.20 (#7 vs #3).
+
+**Day-level Monte Carlo** (10,000 paths of whole NY days, 0.25% risk per trade, ruin −8%):
+
+| Book | Trades/yr | Sharpe | Sharpe p5 | MDD | MDD95 | Worst day |
+|---|---|---|---|---|---|---|
+| EUR + #2 | 158 | 1.47 | 0.94 | 2.69% | 3.64% | −0.50% |
+| EUR + #2 + #7 | 197 | 1.85 | 1.25 | 2.15% | 3.65% | −0.75% |
+| EUR + #2 + #7 + Gotobi | 272 | 2.39 | 1.78 | 1.90% | 3.03% | −0.74% |
+| #1 + EUR + #2 + #7 + Gotobi ($10K) | 363 | 2.51 | 1.88 | 2.63% | 3.58% | −0.98% |
+
+**prop_sim, Alpha Direct $2.5K** (204 rolling starts). No daily, max-DD or per-asset breach in any cell:
+
+| Book | Risk | Daily cap | Payout % | Median days to payout | Expected payout | Worst day |
+|---|---|---|---|---|---|---|
+| EUR + #2 + #7 | 0.25% | none / $14.50 / $18 | 98.5 / 100 / 99.0 | 354 / 230 / 299 | $115 / $84 / $101 | $14.5 |
+| EUR + #2 + #7 | 0.30% | none / $14.50 / $18 | 98.5 / 100 / 100 | 320 / 237 / 262 | $134 / $90 / $112 | $22.5 |
+| EUR + #2 + #7 + Gotobi | 0.25% | none / $14.50 / $18 | 100 / 100 / 100 | 316 / 207 / 261 | $121 / $85 / $102 | $22.0 |
+| EUR + #2 + #7 + Gotobi | 0.30% | none / $14.50 / $18 | 100 / 100 / 100 | 284 / 184 / 234 | $140 / $89 / $112 | $27.4 |
+
+**prop_sim, FundingPips 2-Step Std $10K** (8% / 5%, daily 5%, DD 10% static). No breach in any cell:
+
+| Book | Risk | Phase 1 / phase 2 pass | Median days to pass | Worst day |
+|---|---|---|---|---|
+| EUR + #2 + #7 | 0.35% / 0.50% | 99.0 / 92.2%; 100 / 98.0% | 286 / 210 | $114 / $189 |
+| EUR + #2 + #7 + Gotobi | 0.35% / 0.50% | 100 / 98.5%; 100 / 100% | 237 / 158 | $171 / $305 |
+| #1 + EUR + #2 + #7 | 0.35% / 0.50% | 100 / 98.5%; 100 / 100% | 248 / 164 | $170 / $315 |
+| #1 + EUR + #2 + #7 + Gotobi | 0.35% / 0.50% | 100 / 100%; 100 / 100% | 209 / 144 | $193 / $398 |
+
+**Co-Pilot wiring.** `msle/strategies/atr_rules.py` adds the `lon_trend` (#7) and `gotobi` signal kinds. The Tokyo
+calendar moved to `msle/strategies/gotobi.py`, shared with the research screen, with the 2027 holidays added; the
+co-pilot refuses a year the table does not cover. The 20-pip stop is hard-coded; `max_spread_pips` (default 1.8)
+gates the 09:55 JST bar. USDJPY risk and P&L are converted from JPY to USD at the stop / exit price.
+`tests/test_copilot_parity.py` replays every 2020-02..2024 trade (entry, stop, exit) and every weekday in that
+span (no extra signals) against the research exports.
+
 ## Broker / prop-firm hosting
 
 Keep FundingPips accounts **off cloud VPS / datacenter IPs and VPNs**. Run them from a residential

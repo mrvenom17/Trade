@@ -8,6 +8,14 @@ msle.strategies.noise_area (band+VWAP L/S), with their numbers taken from config
   fade (#4 eurusd_fade_short, short only)
       ref = last mid close before ref_time_et; first 15M close in entry_window_et above ref + trigger x ATR ->
       sell at the next 15M open (below ref - trigger x ATR first cancels the day); stop stop x ATR; exit.
+  lon_trend (#7 usdjpy_lon_trend_mom)
+      ref = prior NY day mid close; trend up if ref > SMA of the 10 completed daily closes ending at ref, else down;
+      first 15M close in entry_window_et beyond ref +/- trigger x ATR: market at the next 15M open if that side is
+      the trend's, else no trade today; stop stop x ATR; exit exit_time_et.
+  gotobi (gotobi_postfix_short, research/usdjpy_gotobi_screen.py)
+      on a Gotobi day (msle.strategies.gotobi) sell at the 09:55 JST (00:55 UTC) M1 bar open (bid), visible stop
+      GOTOBI_STOP_PIPS (20) above the fill, exit 10:20 JST (01:20 UTC); act within 5 min. Japan has no DST, so
+      these are fixed UTC times; the ET fields are not used.
   noise_area   position after each 30-min decision (10:00..15:30 ET); 1R = 14-session daily std x price,
                catastrophe stop catastrophe_stop_r x 1R, flat at exit_time_et.
 Times are ET; a time at or after 17:00 belongs to the evening before the NY day (the day starts 17:00 ET).
@@ -16,14 +24,19 @@ bars: M1 dict ts (bar open, epoch s), bid_o/h/l/c, ask_o/h/l/c, volume; at least
 A signal is a plain dict; no broker access here (tests/test_strategy_isolation.py).
 """
 from datetime import UTC, date, datetime, time, timedelta
+from zoneinfo import ZoneInfo
 
 import numpy as np
 
 from msle.features import NY, trading_day_ids
+from msle.strategies.gotobi import gotobi_day
 from msle.strategies.noise_area import DECISIONS, Params, levels, positions, session_grid
 
 KIND = {"xau_ny_mom": "momentum", "nas100_open_mom": "momentum", "eurusd_fade_short": "fade",
-        "noise_area": "noise_area"}
+        "usdjpy_lon_trend_mom": "lon_trend", "gotobi_postfix_short": "gotobi", "noise_area": "noise_area"}
+GOTOBI_STOP_PIPS = 20.0                                   # hard: the visible broker stop the research tested
+GOTOBI_UTC = ((0, 55), (1, 0), (1, 20))                   # entry bar open, act by, exit (09:55 / 10:00 / 10:20 JST)
+TOKYO = ZoneInfo("Asia/Tokyo")
 
 
 def morning(day_id) -> date:
@@ -60,9 +73,10 @@ def at(ts, t, tol=300) -> int:
 
 def _signal(name, p, b, j, side, stop_dist, day, **extra) -> dict:
     fill = float(b["ask_o"][j] if side > 0 else b["bid_o"][j])
+    ex, win = p.get("exit_time_et"), p.get("entry_window_et")
     return {"strategy": name, "symbol": p["symbol"], "side": int(side), "t_signal": int(b["ts"][j]),
             "entry": fill, "stop": fill - side * stop_dist, "stop_dist": float(stop_dist),
-            "exit_utc": et_on(day, p["exit_time_et"]), "act_by_utc": et_on(day, p["entry_window_et"][1]),
+            "exit_utc": et_on(day, ex) if ex else None, "act_by_utc": et_on(day, win[1]) if win else None,
             "day": int(day), "action": "enter", **extra}
 
 
@@ -106,6 +120,50 @@ def fade(name, p, b, now) -> dict | None:
     return None
 
 
+def lon_trend(name, p, b, now) -> dict | None:
+    day = int(trading_day_ids([now])[0])
+    ts, c = b["ts"], mid(b, "c")
+    ids = trading_day_ids(ts)
+    prev = np.unique(ids[ids < day])[-10:]
+    atr = atr_today(b, day, p["atr_period"])
+    if len(prev) < 10 or not np.isfinite(atr):
+        return None
+    dc = np.array([c[ids == d][-1] for d in prev])
+    ref, trend = dc[-1], 1 if dc[-1] > dc.mean() else -1
+    t0, t1 = et_on(day, p["entry_window_et"][0]), et_on(day, p["entry_window_et"][1])
+    for s in range(t0, t1, 900):
+        if s + 900 > now:
+            return None
+        k = int(np.searchsorted(ts, s + 900)) - 1
+        if k < 0 or ts[k] < s:
+            continue
+        side = 1 if c[k] > ref + p["trigger_atr_mult"] * atr else -1 if c[k] < ref - p["trigger_atr_mult"] * atr else 0
+        if side == 0:
+            continue
+        if side != trend:
+            return None                                           # first move against the daily trend: no trade
+        j = at(ts, s + 900)
+        if j < 0 or now < ts[j]:
+            return None
+        return _signal(name, p, b, j, side, p["stop_atr_mult"] * atr, day, atr=atr, ref=float(ref), trend=trend)
+    return None
+
+
+def gotobi(name, p, b, now) -> dict | None:
+    d = datetime.fromtimestamp(now, TOKYO).date()
+    (eh, em), (ah, am), (xh, xm) = GOTOBI_UTC
+    t_in = int(datetime(d.year, d.month, d.day, eh, em, tzinfo=UTC).timestamp())
+    if now < t_in or not gotobi_day(d):
+        return None
+    j = at(b["ts"], t_in)
+    if j < 0 or b["ts"][j] != t_in:
+        return None                                               # no 09:55 JST bar: no fix trade
+    pip = 10 * p["point"]
+    utc = lambda h, m: int(datetime(d.year, d.month, d.day, h, m, tzinfo=UTC).timestamp())  # noqa: E731
+    return {**_signal(name, p, b, j, -1, GOTOBI_STOP_PIPS * pip, int(trading_day_ids([now])[0]), gotobi_date=str(d)),
+            "exit_utc": utc(xh, xm), "act_by_utc": utc(ah, am)}
+
+
 def noise_area(name, p, b, now) -> dict | None:
     """The action due at the latest 30-min decision whose bar has closed (enter / flip / exit), or None."""
     g = session_grid({"ts": b["ts"], **{x: mid(b, x) for x in "ohlc"}, "volume": b.get("volume", np.ones(len(b["ts"])))},
@@ -143,5 +201,5 @@ def noise_area(name, p, b, now) -> dict | None:
 
 
 def signal(name, p, b, now) -> dict | None:
-    fn = {"momentum": momentum, "fade": fade, "noise_area": noise_area}.get(KIND.get(name, ""))
+    fn = {"momentum": momentum, "fade": fade, "lon_trend": lon_trend, "gotobi": gotobi, "noise_area": noise_area}.get(KIND.get(name, ""))
     return fn(name, p, b, int(now)) if fn else None

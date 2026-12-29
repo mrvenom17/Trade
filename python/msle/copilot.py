@@ -26,7 +26,7 @@ SEAL = datetime(2025, 1, 1, tzinfo=UTC)
 HHMM = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 LIVE_RULES = tuple(atr_rules.KIND)                     # rules with a live signal
 KNOWN = ("xau_ny_mom", "nas100_open_mom", "usdjpy_brk_long", "eurusd_fade_short", "wti_sma_short",
-         "xau_ny_typ_mom", "usdjpy_lon_trend_mom", "nas100_follow_usdjpy", "noise_area")
+         "xau_ny_typ_mom", "usdjpy_lon_trend_mom", "nas100_follow_usdjpy", "noise_area", "gotobi_postfix_short")
 
 
 class Strict(BaseModel):
@@ -84,13 +84,14 @@ class StrategyParams(Strict):
     min_lot: Annotated[float, Field(gt=0, le=100)] = 0.01
     lot_step: Annotated[float, Field(gt=0, le=100)] = 0.01
     risk_pct: Annotated[float, Field(ge=0.05, le=1.0)] = 0.25
-    max_spread_pts: Annotated[float, Field(gt=0, le=100_000)]
+    max_spread_pts: Annotated[float, Field(gt=0, le=100_000)] | None = None
+    max_spread_pips: Annotated[float, Field(gt=0, le=1000)] | None = None    # 1 pip = 10 points; wins over pts
     atr_period: Annotated[int, Field(ge=2, le=100)] = 14
     trigger_atr_mult: Annotated[float, Field(ge=0, le=5)] = 0.2
     stop_atr_mult: Annotated[float, Field(gt=0, le=5)] = 0.5
     ref_time_et: str | None = None
-    entry_window_et: tuple[str, str]
-    exit_time_et: str
+    entry_window_et: tuple[str, str] | None = None            # gotobi_postfix_short runs on fixed JST times
+    exit_time_et: str | None = None
     catastrophe_stop_r: Annotated[float, Field(ge=0.5, le=5)] | None = None
 
     @field_validator("ref_time_et", "exit_time_et")
@@ -101,9 +102,18 @@ class StrategyParams(Strict):
     @field_validator("entry_window_et")
     @classmethod
     def _w(cls, v):
-        for x in v:
+        for x in v or ():
             _hhmm(x)
         return v
+
+    @model_validator(mode="after")
+    def _spread(self):
+        if self.max_spread_pts is None and self.max_spread_pips is None:
+            raise ValueError("max_spread_pts or max_spread_pips is required")
+        return self
+
+    def spread_limit_pts(self) -> float:
+        return self.max_spread_pips * 10 if self.max_spread_pips is not None else self.max_spread_pts
 
 
 class StrategiesFile(Strict):
@@ -119,6 +129,8 @@ class StrategiesFile(Strict):
         for k, s in v.items():
             if atr_rules.KIND.get(k) in ("momentum", "fade") and not s.ref_time_et:
                 raise ValueError(f"{k}: ref_time_et is required")
+            if atr_rules.KIND.get(k) not in ("gotobi", None) and not (s.entry_window_et and s.exit_time_et):
+                raise ValueError(f"{k}: entry_window_et and exit_time_et are required")
             if k == "noise_area" and s.catastrophe_stop_r is None:
                 raise ValueError("noise_area: catastrophe_stop_r is required")
         return v
@@ -169,8 +181,14 @@ def ledger(events: list[dict]) -> tuple[dict, list]:
     return {k: v for k, v in fills.items() if k not in shut}, closed
 
 
-def pnl_usd(side, entry, exit_, lots, contract) -> float:
-    return float((exit_ - entry) * side * lots * contract)
+def usd_per_quote(symbol: str, price: float) -> float:
+    """USD per 1 unit of the quote currency: 1 / price for USDxxx (USDJPY: P&L is in JPY), else 1 (xxxUSD)."""
+    s = symbol.upper()
+    return 1.0 / price if s.startswith("USD") and not s.startswith("USDX") and price else 1.0
+
+
+def pnl_usd(side, entry, exit_, lots, contract, symbol: str = "") -> float:
+    return float((exit_ - entry) * side * lots * contract * usd_per_quote(symbol, exit_))
 
 
 def account(profile: AccountProfile, events: list[dict], quotes: dict, now: float, mt5: dict | None = None) -> dict:
@@ -193,10 +211,11 @@ def account(profile: AccountProfile, events: list[dict], quotes: dict, now: floa
     for f in open_.values():
         q = quotes.get(f["symbol"])
         px = (q["bid"] if f["side"] > 0 else q["ask"]) if q else f["entry"]
-        fl = pnl_usd(f["side"], f["entry"], px, f["lots"], f["contract_size"])
+        fl = pnl_usd(f["side"], f["entry"], px, f["lots"], f["contract_size"], f["symbol"])
         floating += fl
         a = per_asset.setdefault(f["symbol"], {"open_risk_usd": 0.0, "floating_usd": 0.0, "positions": 0})
-        a["open_risk_usd"] += abs(f["entry"] - f["stop"]) * f["lots"] * f["contract_size"] if f.get("stop") else 0.0
+        a["open_risk_usd"] += (abs(f["entry"] - f["stop"]) * f["lots"] * f["contract_size"]
+                               * usd_per_quote(f["symbol"], f["stop"])) if f.get("stop") else 0.0
         a["floating_usd"] += fl
         a["positions"] += 1
     equity = mt5["equity"] if mt5 else bal + floating
@@ -243,7 +262,7 @@ def ticket(sig: dict, p: StrategyParams, profile: AccountProfile, acct: dict, qu
         t.update(checks=[{"name": "close the open position", "ok": True, "hard": False, "detail": "signal exit"}],
                  approved=True, lots=None, risk_usd=None)
         return t
-    risk_1lot = sig["stop_dist"] * p.contract_size
+    risk_1lot = sig["stop_dist"] * p.contract_size * usd_per_quote(p.symbol, sig["stop"])     # at the stop price
     target = p.risk_pct / 100 * acct["balance"]
     lots, note = lots_for(target, risk_1lot, p.min_lot, p.lot_step, profile.max_lot_per_position,
                           profile.per_asset_safety_usd)
@@ -251,7 +270,8 @@ def ticket(sig: dict, p: StrategyParams, profile: AccountProfile, acct: dict, qu
     cap = acct["per_asset_cap"]
     asset = acct["per_asset"].get(p.symbol, {"open_risk_usd": 0.0})
     win = profile.asset_reopen_cooldown_min * 60
-    recent = sum(abs(e["entry"] - e["stop"]) * e["lots"] * e["contract_size"] for e in events
+    recent = sum(abs(e["entry"] - e["stop"]) * e["lots"] * e["contract_size"] * usd_per_quote(e["symbol"], e["stop"])
+                 for e in events
                  if e["kind"] == "copilot_fill" and e["symbol"] == p.symbol and e["side"] == sig["side"] and e.get("stop")
                  and now - datetime.fromisoformat(e["ts"]).timestamp() <= win)
     spread = (quote["ask"] - quote["bid"]) / p.point if quote else None
@@ -259,8 +279,9 @@ def ticket(sig: dict, p: StrategyParams, profile: AccountProfile, acct: dict, qu
            f"act by {datetime.fromtimestamp(sig['act_by_utc'], UTC).astimezone(NY):%H:%M} ET"),
           (("news ±%d min" % profile.news_blackout_min, not news_block, True, news_block or "clear") if news_block != "replay"
            else ("news ±%d min" % profile.news_blackout_min, False, False, "replay: no historical calendar, check it yourself")),
-          ("spread", spread is not None and spread <= p.max_spread_pts, True,
-           f"{spread:.0f} / {p.max_spread_pts:.0f} pts" if spread is not None else "no quote"),
+          ("spread", spread is not None and spread <= p.spread_limit_pts(), True,
+           (f"{spread / 10:.1f} / {p.max_spread_pips:.1f} pips" if p.max_spread_pips is not None
+            else f"{spread:.0f} / {p.max_spread_pts:.0f} pts") if spread is not None else "no quote"),
           ("lot step", lots > 0, True, note),
           ("max lot", lots <= profile.max_lot_per_position, True, f"{lots:.2f} / {profile.max_lot_per_position:.2f}"),
           (f"per-asset ${cap:.0f}", asset["open_risk_usd"] + risk <= cap, True,
@@ -298,7 +319,7 @@ class ReplayFeed:
         if symbol in self._bars:
             return self._bars[symbol]
         import polars as pl                                                    # noqa: PLC0415
-        sym = self.ALIAS.get(symbol.upper(), symbol.upper())
+        sym = self.ALIAS.get(symbol.upper(), symbol.upper().split(".")[0])     # USDJPY.pro -> USDJPY
         y0, y1 = datetime.fromtimestamp(self.t - days * 86400, UTC).year, datetime.fromtimestamp(self.t, UTC).year
         paths = [self.dir / f"{sym.lower()}_m1_{y}.parquet" for y in range(y0, y1 + 1)]
         if not all(p.exists() for p in paths):
@@ -377,7 +398,11 @@ def snapshot(profile: AccountProfile, strats: StrategiesFile, feed, events: list
         if b is None:
             errors.append(f"{k}: no bars for {p.symbol}")
             continue
-        sig = atr_rules.signal(k, p.model_dump(), b, now)
+        try:
+            sig = atr_rules.signal(k, p.model_dump(), b, now)
+        except ValueError as e:                               # e.g. a year the Tokyo holiday table does not cover
+            errors.append(f"{k}: {e}")
+            continue
         if sig:
             tickets.append(ticket(sig, p, profile, acct, quotes.get(p.symbol), nb, events, now))
     filled = {e["ticket_id"] for e in events if e["kind"] == "copilot_fill"}

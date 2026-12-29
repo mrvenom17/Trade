@@ -423,7 +423,7 @@ def create_app(journal: str | None = None, trades_dir: Path = rb.TRADES, data_di
         f = cp.ledger(ev)[0].get(req.ticket_id)
         if f is None:
             raise HTTPException(404, "no open logged fill with that ticket id")
-        pnl = cp.pnl_usd(f["side"], f["entry"], req.exit, f["lots"], f["contract_size"])
+        pnl = cp.pnl_usd(f["side"], f["entry"], req.exit, f["lots"], f["contract_size"], f["symbol"])
         j.log(datetime.fromtimestamp(feed.now(), UTC), "copilot_close", ticket_id=req.ticket_id, exit=req.exit,
               pnl=pnl, note=req.note, source="operator (manual MT5 close)")
         return {"ok": True, "pnl": pnl}
