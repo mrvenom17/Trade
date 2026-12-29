@@ -14,8 +14,9 @@ number against the firm's own rulebook). The engine is the minute engine first w
     (lots from the block's start balance; phase / payout checks at block end).
   * lots on the day's start balance: risk_pct (x dec_jan_risk_scale in Dec / Jan) of balance / $ risk of 1 lot,
     floored to lot_step, at most max_lot; below min_lot, min_lot if it risks <= per_asset_safety_cap_usd, else skip.
-  * checked on every M1 bar at its worst mark, first breach ends the account: daily loss (daily_loss_pct of the
-    starting balance, from the day's start balance), max drawdown (dd_mode static | trailing_closed_intraday
+  * checked on every M1 bar at its worst mark, first breach ends the account: daily loss (measured from the day's
+    start balance; the limit is daily_loss_pct of the starting balance, or of the day-start balance with
+    daily_loss_base "day_start"; ponytail: a multi-day block uses its first day's start), max drawdown (dd_mode static | trailing_closed_intraday
     (closed-balance high-water mark, updated at each close) | trailing_hwm_intraday (equity marks) |
     trailing_eod_closed (end-of-day balance); trailing_lock_at_start caps the floor at the starting balance),
     per-asset open loss (max_risk_per_asset_pct: losing open positions of the asset + realized losses chained by
@@ -26,6 +27,9 @@ number against the firm's own rulebook). The engine is the minute engine first w
     phase; then funded: payout-eligible at payout_buffer_pct + payout_min_profit_pct profit with the best day
     <= consistency_best_day_pct of total profit. Payout $ x profit_split_pct = expected payout.
 Rolling starts every Monday from the window start (+1 month) to its end - 1 year, plus one never-stopped account.
+The never-stopped account compounds, so its breach-day counts take the daily, per-asset and trailing-DD dollar
+limits as % of the balance at each block start (as if profits were withdrawn back to the starting balance); a
+static floor stays fixed. Rolling starts use the firm's rules as set.
 2025+ is refused.
 """
 import argparse
@@ -50,12 +54,13 @@ SYMBOLS = {"XAUUSD": {"min_lot": 0.01, "lot_step": 0.01, "contract_size": 100.0,
            "USDJPY": {"min_lot": 0.01, "lot_step": 0.01, "contract_size": 100_000.0, "commission_per_lot": 0.0}}
 RULES = {"starting_balance": 10_000.0, "eval_phases": 0, "phase1_target_pct": 0.0, "phase2_target_pct": 0.0,
          "min_trading_days": 0, "payout_buffer_pct": 0.0, "payout_min_profit_pct": 0.0, "profit_split_pct": 100.0,
-         "daily_loss_pct": 0.0, "daily_reset_utc": "22:00", "max_dd_pct": 0.0, "dd_mode": "static",
+         "daily_loss_pct": 0.0, "daily_loss_base": "initial", "daily_reset_utc": "22:00", "max_dd_pct": 0.0, "dd_mode": "static",
          "trailing_lock_at_start": False, "max_risk_per_asset_pct": 0.0, "per_asset_safety_cap_usd": 0.0,
          "reopen_cooldown_min": 0, "consistency_best_day_pct": 0.0, "daily_profit_cap_usd": 0.0, "risk_pct": 0.25,
          "cost_stress_mult": 1.0, "max_losses_per_day": 0, "stop_after_first_win": False, "dec_jan_risk_scale": 1.0,
          "max_lot": 100.0, "symbols": SYMBOLS}
 DD_MODES = ("static", "trailing_closed_intraday", "trailing_hwm_intraday", "trailing_eod_closed")
+LOSS_BASES = ("initial", "day_start")
 _VERIFY = "starting point only: verify every number on the firm's current rulebook"
 PRESETS = {
     "Personal / No Prop Limits": {"note": "own capital: every prop rule off"},
@@ -99,6 +104,8 @@ def rules_of(over=None, preset=None) -> dict:
                 r[k] = v
     if r["dd_mode"] not in DD_MODES:
         raise ValueError(f"dd_mode must be one of {DD_MODES}")
+    if r["daily_loss_base"] not in LOSS_BASES:
+        raise ValueError(f"daily_loss_base must be one of {LOSS_BASES}")
     if r["eval_phases"] not in (0, 1, 2):
         raise ValueError("eval_phases must be 0, 1 or 2")
     if not 0 < r["starting_balance"] <= 1e8 or not 0 < r["risk_pct"] <= 5 or not 0 <= r["cost_stress_mult"] <= 5:
@@ -239,12 +246,14 @@ def lots_of(t, bal, rules) -> float:
                        rules["per_asset_safety_cap_usd"])[0]
 
 
-def block_sim(trades, lots, rules):
+def block_sim(trades, lots, rules, daily_ref=None, asset_ref=None):
     """One block of days at fixed lots: closes [(t, pnl, r)], grid, day id per grid point, equity paths vs the
-    block start (e worst marks, ec close marks, b realized), first per-asset cap / daily-loss bars, cap days."""
+    block start (e worst marks, ec close marks, b realized), first per-asset cap / daily-loss bars, cap days.
+    daily_ref / asset_ref: the balance the % limits are taken from (default the starting balance)."""
     R = rules
-    daily = R["daily_loss_pct"] / 100 * R["starting_balance"] or np.inf
-    acap = R["max_risk_per_asset_pct"] / 100 * R["starting_balance"] or np.inf
+    S = R["starting_balance"]
+    daily = R["daily_loss_pct"] / 100 * (daily_ref or S) or np.inf
+    acap = R["max_risk_per_asset_pct"] / 100 * (asset_ref or S) or np.inf
     pcap = R["daily_profit_cap_usd"] or np.inf
     chain_s = R["reopen_cooldown_min"] * 60
     keep = [(t, lo) for t, lo in zip(trades, lots) if lo]
@@ -374,27 +383,31 @@ def evaluate(tr, rules, start_ts=None, end_ts=None) -> dict:
     first_t = np.array([ts[0].t_in for _, ts in blks])
     memo = {}
 
-    def play(bal, i, ts):
+    def play(bal, i, ts, scaled=False):
         lots = tuple(float(lots_of(t, bal, R)) for t in ts)
-        if (i, lots) not in memo:
-            memo[(i, lots)] = block_sim(ts, lots, R)
-        return memo[(i, lots)]
+        d_ref = bal if scaled or R["daily_loss_base"] == "day_start" else S
+        a_ref = bal if scaled else S
+        key = (i, lots, round(d_ref, 6), round(a_ref, 6))
+        if key not in memo:
+            memo[key] = block_sim(ts, lots, R, d_ref, a_ref)
+        return memo[key]
 
-    def floor_path(o, ds, hwm):
+    def floor_path(o, ds, hwm, scaled=False):
+        dd_ = dd * ds / S if scaled else dd                                # never-stopped run: % of the balance
         lock = (lambda x: np.minimum(x, S)) if R["trailing_lock_at_start"] else (lambda x: x)   # noqa: E731
         m = R["dd_mode"]
         if m == "static":
             return np.full(len(o["e"]), S - dd)
         if m == "trailing_eod_closed":
-            return np.full(len(o["e"]), lock(hwm - dd))
+            return np.full(len(o["e"]), lock(hwm - dd_))
         src = o["b"] if m == "trailing_closed_intraday" else o["ec"]
-        return lock(np.maximum(hwm, ds + np.maximum.accumulate(src)) - dd)
+        return lock(np.maximum(hwm, ds + np.maximum.accumulate(src)) - dd_)
 
     def account(i0, stop):
         bal, hwm, best, phase, tdays, n, net_r, worst_day, amax = S, S, 0.0, 0, 0, 0, 0.0, 0.0, {}
         hits, dhits, ddhits, capped, t_phase, t_pay, t_target, curve = 0, 0, 0, 0, [], None, None, []
         for bi, (d, ts) in enumerate(blks[i0:], start=i0):
-            o = play(bal, bi, ts)
+            o = play(bal, bi, ts, scaled=not stop)
             if o is None:
                 continue
             ds = bal
@@ -404,7 +417,7 @@ def evaluate(tr, rules, start_ts=None, end_ts=None) -> dict:
             hits += any(i is not None for i in o["asset_hit"].values())
             dhits += o["daily_hit"] is not None
             capped += o["fired"]
-            fl = floor_path(o, ds, hwm)
+            fl = floor_path(o, ds, hwm, scaled=not stop)
             dd_hit = np.flatnonzero(ds + o["e"] < fl - 1e-9) if np.isfinite(dd) else np.array([], int)
             ddhits += bool(dd_hit.size)
             if stop:

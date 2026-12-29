@@ -142,3 +142,18 @@ def test_backtest_endpoints_validate_before_queueing(env):  # noqa: F811
     assert c.post("/api/backtest", json={"strategy": "pairs", "target": "XAUUSD/EURUSD", "params": {"zz": 1}}).status_code == 422
     assert c.post("/api/backtest", json={"strategy": "topdown", "target": "XAUUSD", "params": {"entry_mode": "chase"}}).status_code == 422
     assert c.post("/api/backtest", json={"strategy": "topdown", "target": "../etc"}).status_code == 422
+
+
+def test_never_stopped_run_sizes_dollar_limits_on_the_compounded_balance_rolling_starts_on_the_rule():
+    # five +20R days at 0.5% (lots floored to 0.01) compound 10k -> $15,688; then -1,600 x 0.07 lot = -$112:
+    # above 1% of 10k ($100), below 1% of the day-start balance ($157)
+    rows = [trade(d, [0, 20000]) for d in range(5)] + [trade(7, [0, -1600])]
+    e, R = ev(rows, daily_loss_pct=1.0)
+    assert e["full"]["bal"] > 15_000 and e["full"]["daily_days"] == 0
+    loss = [pd.DataFrame([rows[-1]]).itertuples().__next__()]
+    lots = (round(0.005 * e["full"]["bal"] / 1000, 2),)
+    assert ps.block_sim(loss, lots, R)["daily_hit"] is not None                     # firm rule: % of initial
+    assert ps.block_sim(loss, lots, R, daily_ref=e["full"]["bal"])["daily_hit"] is None      # % of the day-start balance
+    assert ps.rules_of({"daily_loss_base": "day_start"})["daily_loss_base"] == "day_start"
+    with pytest.raises(ValueError, match="daily_loss_base"):
+        ps.rules_of({"daily_loss_base": "equity"})

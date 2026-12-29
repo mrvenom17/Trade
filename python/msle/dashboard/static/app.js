@@ -423,7 +423,7 @@ const F = {   // [key, label, kind]
   acct: [["starting_balance", "starting balance $", "num"], ["eval_phases", "evaluation phases", "sel:0,1,2"], ["phase1_target_pct", "phase 1 target %", "num"],
     ["phase2_target_pct", "phase 2 target %", "num"], ["min_trading_days", "min trading days", "int"], ["payout_buffer_pct", "payout buffer %", "num"],
     ["payout_min_profit_pct", "payout min profit %", "num"], ["profit_split_pct", "profit split %", "num"]],
-  dd: [["daily_loss_pct", "daily loss %", "num"], ["daily_reset_utc", "daily reset (UTC)", "time"], ["max_dd_pct", "max drawdown %", "num"],
+  dd: [["daily_loss_pct", "daily loss %", "num"], ["daily_loss_base", "daily limit sized on", "sel:initial,day_start"], ["daily_reset_utc", "daily reset (UTC)", "time"], ["max_dd_pct", "max drawdown %", "num"],
     ["dd_mode", "drawdown mode", "dd"], ["trailing_lock_at_start", "trailing floor locks at start", "bool"], ["max_risk_per_asset_pct", "max open loss per asset %", "num"],
     ["per_asset_safety_cap_usd", "min-lot safety cap $", "num"], ["reopen_cooldown_min", "same asset + side chain (min)", "int"],
     ["consistency_best_day_pct", "best day ≤ % of profit", "num"], ["daily_profit_cap_usd", "daily profit cap $", "num"]],
@@ -436,7 +436,7 @@ function ruleInput(k, kind, v) {
   if (kind === "dd" || kind.startsWith("sel:")) {
     const opts = kind === "dd" ? RS.dd_modes : kind.slice(4).split(",");
     const sel = h("select", { "data-r": k }, ...opts.map((o) => h("option", { value: o }, String(o).replace(/_/g, " "))));
-    sel.value = String(v); return sel;
+    sel.value = String(v ?? opts[0]); return sel;
   }
   if (kind === "time") return h("input", { type: "text", "data-r": k, value: v, pattern: "\\d{1,2}:\\d{2}", "aria-label": k });
   return h("input", { type: "number", step: "any", min: "0", "data-r": k, "data-kind": kind, value: v ?? 0, "aria-label": k });

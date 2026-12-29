@@ -200,7 +200,7 @@ def create_app(journal: str | None = None, trades_dir: Path = rb.TRADES, data_di
     @app.get("/api/prop/presets")
     def prop_presets():
         ps = rb.research("prop_sim")
-        return jsafe({"defaults": ps.RULES, "presets": ps.PRESETS, "dd_modes": ps.DD_MODES})
+        return jsafe({"defaults": ps.RULES, "presets": ps.PRESETS, "dd_modes": ps.DD_MODES, "loss_bases": ps.LOSS_BASES})
 
     @app.post("/api/prop/sim")
     def prop_sim(req: PropReq):
