@@ -300,7 +300,7 @@ def days_atr(sym, a):
     days, atr = daily_atr(a["ts"], mids(a))
     keep = np.array([morning(d).year in YEARS for d in days])
     if sym == "USATECHIDXUSD":
-        hol, early = nyse_closed(2020, 2024)
+        hol, early = nyse_closed(min(YEARS), max(YEARS))
         keep &= np.array([morning(d) not in hol | early for d in days])
     return days[keep], atr[keep]
 
