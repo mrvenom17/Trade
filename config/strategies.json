@@ -1,22 +1,114 @@
 {
   "strategies": {
-    "xau_ny_mom": {"enabled": true, "symbol": "XAUUSD", "contract_size": 100, "point": 0.01, "min_lot": 0.01,
-                   "lot_step": 0.01, "risk_pct": 0.25, "max_spread_pts": 35, "atr_period": 14,
-                   "trigger_atr_mult": 0.2, "stop_atr_mult": 0.5, "ref_time_et": "20:00",
-                   "entry_window_et": ["02:00", "02:15"], "exit_time_et": "12:00", "catastrophe_stop_r": null},
-    "eurusd_fade_short": {"enabled": true, "symbol": "EURUSD", "contract_size": 100000, "point": 0.00001,
-                          "min_lot": 0.01, "lot_step": 0.01, "risk_pct": 0.25, "max_spread_pts": 20, "atr_period": 14,
-                          "trigger_atr_mult": 0.25, "stop_atr_mult": 0.5, "ref_time_et": "17:00",
-                          "entry_window_et": ["19:00", "02:00"], "exit_time_et": "11:00", "catastrophe_stop_r": null},
-    "noise_area": {"enabled": true, "symbol": "US100", "contract_size": 1, "point": 0.01, "min_lot": 0.01,
-                   "lot_step": 0.01, "risk_pct": 0.25, "max_spread_pts": 300, "atr_period": 14,
-                   "trigger_atr_mult": 0, "stop_atr_mult": 1, "ref_time_et": null,
-                   "entry_window_et": ["10:00", "15:30"], "exit_time_et": "16:00", "catastrophe_stop_r": 1.5},
-    "nas100_open_mom": {"enabled": false, "symbol": "US100", "contract_size": 1, "point": 0.01, "min_lot": 0.01,
-                        "lot_step": 0.01, "risk_pct": 0.25, "max_spread_pts": 300, "atr_period": 14,
-                        "trigger_atr_mult": 0.2, "stop_atr_mult": 0.5, "ref_time_et": "09:00",
-                        "entry_window_et": ["10:00", "10:15"], "exit_time_et": "15:30", "catastrophe_stop_r": null},
-    "usdjpy_lon_trend_mom": {"enabled": true, "symbol": "USDJPY.pro", "contract_size": 100000.0, "point": 0.001, "min_lot": 0.01, "lot_step": 0.01, "risk_pct": 0.25, "max_spread_pts": 20.0, "atr_period": 14, "trigger_atr_mult": 0.5, "stop_atr_mult": 0.5, "ref_time_et": null, "entry_window_et": ["03:00", "06:00"], "exit_time_et": "11:00", "catastrophe_stop_r": null},
-    "gotobi_postfix_short": {"enabled": true, "symbol": "USDJPY.pro", "contract_size": 100000.0, "point": 0.001, "min_lot": 0.01, "lot_step": 0.01, "risk_pct": 0.25, "max_spread_pips": 1.8}
+    "xau_ny_mom": {
+      "enabled": false,
+      "symbol": "XAUUSD",
+      "contract_size": 100.0,
+      "point": 0.01,
+      "min_lot": 0.01,
+      "lot_step": 0.01,
+      "risk_pct": 0.25,
+      "max_spread_pts": 35.0,
+      "atr_period": 14,
+      "trigger_atr_mult": 0.2,
+      "stop_atr_mult": 0.5,
+      "ref_time_et": "20:00",
+      "entry_window_et": [
+        "02:00",
+        "02:15"
+      ],
+      "exit_time_et": "12:00",
+      "catastrophe_stop_r": null
+    },
+    "eurusd_fade_short": {
+      "enabled": true,
+      "symbol": "EURUSD",
+      "contract_size": 100000.0,
+      "point": 1e-05,
+      "min_lot": 0.01,
+      "lot_step": 0.01,
+      "risk_pct": 0.25,
+      "max_spread_pts": 20.0,
+      "atr_period": 14,
+      "trigger_atr_mult": 0.25,
+      "stop_atr_mult": 0.5,
+      "ref_time_et": "17:00",
+      "entry_window_et": [
+        "19:00",
+        "02:00"
+      ],
+      "exit_time_et": "11:00",
+      "catastrophe_stop_r": null
+    },
+    "noise_area": {
+      "enabled": false,
+      "symbol": "US100",
+      "contract_size": 1.0,
+      "point": 0.01,
+      "min_lot": 0.01,
+      "lot_step": 0.01,
+      "risk_pct": 0.25,
+      "max_spread_pts": 300.0,
+      "atr_period": 14,
+      "trigger_atr_mult": 0.0,
+      "stop_atr_mult": 1.0,
+      "ref_time_et": null,
+      "entry_window_et": [
+        "10:00",
+        "15:30"
+      ],
+      "exit_time_et": "16:00",
+      "catastrophe_stop_r": 1.5
+    },
+    "nas100_open_mom": {
+      "enabled": true,
+      "symbol": "US100",
+      "contract_size": 1.0,
+      "point": 0.01,
+      "min_lot": 0.01,
+      "lot_step": 0.01,
+      "risk_pct": 0.25,
+      "max_spread_pts": 300.0,
+      "atr_period": 14,
+      "trigger_atr_mult": 0.2,
+      "stop_atr_mult": 0.5,
+      "ref_time_et": "09:00",
+      "entry_window_et": [
+        "10:00",
+        "10:15"
+      ],
+      "exit_time_et": "15:30",
+      "catastrophe_stop_r": null
+    },
+    "usdjpy_lon_trend_mom": {
+      "enabled": true,
+      "symbol": "USDJPY.pro",
+      "contract_size": 100000.0,
+      "point": 0.001,
+      "min_lot": 0.01,
+      "lot_step": 0.01,
+      "risk_pct": 0.25,
+      "max_spread_pts": 20.0,
+      "atr_period": 14,
+      "trigger_atr_mult": 0.5,
+      "stop_atr_mult": 0.5,
+      "ref_time_et": null,
+      "entry_window_et": [
+        "03:00",
+        "06:00"
+      ],
+      "exit_time_et": "11:00",
+      "catastrophe_stop_r": null
+    },
+    "gotobi_postfix_short": {
+      "enabled": true,
+      "symbol": "USDJPY.pro",
+      "contract_size": 100000.0,
+      "point": 0.001,
+      "min_lot": 0.01,
+      "lot_step": 0.01,
+      "risk_pct": 0.25,
+      "max_spread_pips": 1.8
+    }
   }
 }

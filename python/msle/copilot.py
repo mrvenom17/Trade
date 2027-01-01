@@ -46,13 +46,16 @@ class AccountProfile(Strict):
     name: Annotated[str, Field(min_length=1, max_length=80)] = "Alpha Capital Direct $2,500"
     balance: Annotated[float, Field(gt=0, le=10_000_000)] = 2500.0
     daily_loss_pct: Pct = 3.0
+    daily_loss_base: Literal["initial", "day_start"] = "initial"      # limit = pct of the starting or day-start balance
     daily_reset_utc: str = "22:01"
     trailing_dd_pct: Pct = 5.0
+    dd_mode: Literal["trailing_closed_intraday"] = "trailing_closed_intraday"   # floor trails the closed-balance high
     trailing_lock_at_start: bool = True
     max_risk_per_asset_pct: Pct = 1.0
     per_asset_safety_usd: Annotated[float, Field(gt=0)] = 22.0
     asset_reopen_cooldown_min: Annotated[int, Field(ge=0, le=240)] = 10
     consistency_best_day_pct: Annotated[float, Field(gt=0, le=100)] = 15.0
+    daily_profit_cap_usd: Annotated[float, Field(ge=0)] = 0.0       # 0 = off; at the cap: close all, no new entries
     payout_buffer_pct: Annotated[float, Field(ge=0, le=50)] = 3.0
     payout_min_profit_pct: Annotated[float, Field(ge=0, le=50)] = 1.0
     max_lot_per_position: Annotated[float, Field(gt=0, le=100)] = 1.25
@@ -222,7 +225,9 @@ def account(profile: AccountProfile, events: list[dict], quotes: dict, now: floa
     trail = hwm - start * profile.trailing_dd_pct / 100
     if profile.trailing_lock_at_start:
         trail = min(trail, start)
-    daily_floor = day_start - start * profile.daily_loss_pct / 100
+    daily_floor = day_start - (day_start if profile.daily_loss_base == "day_start" else start) * profile.daily_loss_pct / 100
+    day_pnl = daily.get(today, 0.0) + (equity - bal)                   # closed today + floating
+    cap_hit = profile.daily_profit_cap_usd > 0 and day_pnl >= profile.daily_profit_cap_usd
     total = bal - start
     prev_total = total - daily.get(today, 0.0)
     best = max(daily.values(), default=0.0)
@@ -235,6 +240,7 @@ def account(profile: AccountProfile, events: list[dict], quotes: dict, now: floa
     cap = start * profile.max_risk_per_asset_pct / 100
     return {"balance": bal, "equity": equity, "floating": floating, "hwm": hwm, "source": "mt5" if mt5 else "ledger",
             "day_start": day_start, "daily_floor": daily_floor, "daily_room": equity - daily_floor,
+            "day_pnl": day_pnl, "profit_cap": profile.daily_profit_cap_usd, "profit_cap_hit": cap_hit,
             "trail_floor": trail, "trail_room": equity - trail, "reset_utc": datetime.fromtimestamp(nxt, UTC).isoformat(),
             "reset_in_s": nxt - now, "today_profit": daily.get(today, 0.0), "best_day": best, "total_profit": total,
             "best_day_share": best / total if total > 0 else None, "consistency_pct": profile.consistency_best_day_pct,
@@ -292,6 +298,10 @@ def ticket(sig: dict, p: StrategyParams, profile: AccountProfile, acct: dict, qu
            f"equity ${acct['equity']:.2f} - ${risk:.2f} vs floor ${acct['daily_floor']:.2f}"),
           ("trailing room", acct["equity"] - risk >= acct["trail_floor"], True,
            f"floor ${acct['trail_floor']:.2f}"),
+          (f"daily profit cap ${profile.daily_profit_cap_usd:.2f}", not acct["profit_cap_hit"], True,
+           f"today ${acct['day_pnl']:+.2f}: cap reached, close everything, no new entries today" if acct["profit_cap_hit"]
+           else (f"today ${acct['day_pnl']:+.2f} / ${profile.daily_profit_cap_usd:.2f}" if profile.daily_profit_cap_usd
+                 else "off")),
           ("no weekend hold", weekend_ok(sig["exit_utc"]) or not profile.no_weekend_holds, True, "exit before Fri 17:00 ET"),
           ("consistency", acct["max_safe_profit_today"] > 0 or acct["total_profit"] <= 0, False,
            f"max safe profit left today ${acct['max_safe_profit_today']:.2f}" if acct["total_profit"] - acct["today_profit"] > 0
@@ -405,6 +415,9 @@ def snapshot(profile: AccountProfile, strats: StrategiesFile, feed, events: list
             continue
         if sig:
             tickets.append(ticket(sig, p, profile, acct, quotes.get(p.symbol), nb, events, now))
+    if acct["profit_cap_hit"] and acct["open_positions"]:
+        errors.append(f"daily profit cap ${profile.daily_profit_cap_usd:.2f} reached (today ${acct['day_pnl']:+.2f}): "
+                      "close every open position now; no new entries until the daily reset")
     filled = {e["ticket_id"] for e in events if e["kind"] == "copilot_fill"}
     closed = {e["ticket_id"] for e in events if e["kind"] == "copilot_close"}
     for t in tickets:

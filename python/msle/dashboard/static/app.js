@@ -579,7 +579,8 @@ $("#rules-to-profile").addEventListener("click", async () => {
   const doc = { ...cur, name: RS.preset || "Custom rules", balance: v.starting_balance, daily_loss_pct: v.daily_loss_pct, daily_reset_utc: v.daily_reset_utc,
     trailing_dd_pct: v.max_dd_pct, trailing_lock_at_start: v.trailing_lock_at_start, max_risk_per_asset_pct: v.max_risk_per_asset_pct,
     per_asset_safety_usd: v.per_asset_safety_cap_usd, asset_reopen_cooldown_min: v.reopen_cooldown_min, consistency_best_day_pct: v.consistency_best_day_pct,
-    payout_buffer_pct: v.payout_buffer_pct, payout_min_profit_pct: v.payout_min_profit_pct, max_lot_per_position: v.max_lot };
+    payout_buffer_pct: v.payout_buffer_pct, payout_min_profit_pct: v.payout_min_profit_pct, max_lot_per_position: v.max_lot,
+    daily_loss_base: v.daily_loss_base || "initial", daily_profit_cap_usd: Number(v.daily_profit_cap_usd) || 0 };
   await saveConfig("account_profile", doc);                            // validated server-side; refused values are shown
   loadCopilot();
 });

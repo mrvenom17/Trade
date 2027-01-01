@@ -403,6 +403,51 @@ gates the 09:55 JST bar. USDJPY risk and P&L are converted from JPY to USD at th
 `tests/test_copilot_parity.py` replays every 2020-02..2024 trade (entry, stop, exit) and every weekday in that
 span (no extra signals) against the research exports.
 
+### 2025-2026 holdout: final out-of-sample verdict (2027-01-01)
+
+One shot, run once by `research/run_holdout_2025_2026.py --confirm-one-shot-holdout` on 2025-01-01..2026-12-29
+with real BID+ASK, $5/lot commission (NAS $0) and 1.5x spread + commission stress, exactly as frozen in
+`docs/holdout_freeze_2025_2026.md` (code at `adf2a13`, runner `1e41f1d`). The full, read-only report is
+`research/out/holdout_2025_2026_report.md`. No parameter is tuned on this window, now or later.
+
+**Verdicts: 15 / 15 pre-registered gates PASS.**
+
+| Book | Rules @ risk | Sharpe | Total (1.5x) | MDD vs in-sample MDD95 | Prop rolling starts | Status |
+|---|---|---|---|---|---|---|
+| 1 | #4 + #2 + #7 + Gotobi @ 0.25% | 2.21 | +17.6% (+15.4%) | 2.28% vs 3.03% | Alpha $2.5K: 47 starts, 0% breach, 100% payout (both caps) | **PASS: live on Alpha Direct $2,500** |
+| 2 | #1 + #4 + #2 + #7 + Gotobi @ 0.35% | 2.61 | +39.6% (+35.1%) | 3.99% vs 4.99% | FP 2-Step: eval 0.50% 100/100% pass; funded 0.35% 0% breach | **PASS: next, on a $10K account** |
+| 3 | #1 + #4 + NA + #7 + Gotobi @ 0.35% | 2.32 | +33.5% (+28.9%) | 5.25% vs 6.32% | n/a | **PASS: benched in favour of Book 2** |
+
+**Rules (6 / 6 net R > 0):**
+
+| Rule | Trades | Win | Net R | t | PF | 2025 / 2026 | Net R 1.5x |
+|---|---|---|---|---|---|---|---|
+| #1 XAU Mom | 265 | 52.8% | +0.117 | 2.10 | 1.38 | +0.142 / +0.096 | +0.110 |
+| #2 NAS100 | 203 | 56.7% | +0.104 | 1.63 | 1.35 | +0.143 / +0.068 | +0.102 |
+| #4 EUR Fade | 136 | 47.8% | +0.079 | 0.88 | 1.20 | +0.068 / +0.093 | +0.068 |
+| #7 JPY Trend | 67 | 46.3% | +0.008 | 0.07 | 1.02 | +0.212 / -0.216 | -0.002 |
+| Gotobi postfix short 20-pip | 149 | 61.7% | +0.222 | 4.01 | 2.41 | +0.289 / +0.153 | +0.189 |
+| NA band+VWAP L/S 1.5R | 418 | 39.5% | +0.020 | 0.73 | 1.14 | +0.005 / +0.034 | +0.017 |
+
+Caveats: #1 is not fully unseen (XAUUSD 2025-2026 was read by the retired session_orb / ML work). #4 and NA are
+positive but not significant on their own. Daily correlations are all within |0.1| except #2 / NA (0.44).
+
+**#7 watch note.** #7 was flat out of sample (+0.008R; +0.212R in 2025, -0.216R in 2026; -0.002R at 1.5x). It
+stays in Book 1 as frozen, but on live forward review: if #7's cumulative live net R falls to **-8R**, it is
+switched off (`enabled: false`) pending review. This is a kill switch, not a re-tune.
+
+**Gotobi spread check.** The fix trade enters at the 09:55 JST bar = 00:55 UTC = **06:25 IST**. Check the
+USDJPY spread at 06:25 IST before every Gotobi entry; the Co-Pilot's hard check refuses above 1.8 pips
+(`max_spread_pips`). Act by 06:30 IST; the trade exits at 06:50 IST (01:20 UTC). First 2027 dates: Jan 5 (Tue),
+8, 15, 20, 25, 29.
+
+**Live Co-Pilot defaults (Book 1).** `config/account_profile.json`: $2,500, daily loss 3% of the day-start balance
+(`daily_loss_base: "day_start"`), 22:01 UTC reset, 5% drawdown trailing the closed-balance high and locked at the
+start (`dd_mode: "trailing_closed_intraday"`, as the holdout simulated), 1% / $22 per asset, 10-min reopen
+cooldown, 15% consistency, `daily_profit_cap_usd: 14.50` (at the cap: close everything, no new entries that day),
+`copilot_alert_only`. `config/strategies.json` enables only #4, #2, #7 and Gotobi at 0.25%; #1 and Noise-Area are
+kept, disabled, for Book 2.
+
 ## Broker / prop-firm hosting
 
 Keep FundingPips accounts **off cloud VPS / datacenter IPs and VPNs**. Run them from a residential

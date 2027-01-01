@@ -47,6 +47,30 @@ def test_alpha_floors_trailing_lock_daily_reset_and_consistency():
     assert (reset.hour, reset.minute) == (22, 1) and 0 < a["reset_in_s"] <= 86400
 
 
+def test_book1_profile_day_start_daily_limit_and_profit_cap():
+    live = cp.load_profile()
+    assert (live.daily_loss_base, live.daily_profit_cap_usd, live.dd_mode, live.execution_mode) == (
+        "day_start", 14.5, "trailing_closed_intraday", "copilot_alert_only")
+    on = {k for k, s in cp.load_strategies().strategies.items() if s.enabled}
+    assert on == {"eurusd_fade_short", "nas100_open_mom", "usdjpy_lon_trend_mom", "gotobi_postfix_short"}
+    p = cp.AccountProfile(daily_loss_base="day_start", daily_profit_cap_usd=14.5)
+    won = [ev("copilot_fill", T - 5 * 86400 - 60, ticket_id="w", symbol="XAUUSD", side=1, lots=0.01, entry=1.0, stop=0.5,
+              contract_size=100), ev("copilot_close", T - 5 * 86400, ticket_id="w", pnl=500.0)]
+    assert cp.account(p, won, {}, T)["daily_floor"] == pytest.approx(3000 - 90)      # 3% of the $3,000 day start
+    assert cp.account(P, won, {}, T)["daily_floor"] == pytest.approx(3000 - 75)      # "initial": 3% of $2,500
+    today = [ev("copilot_fill", T - 600, ticket_id="a", symbol="XAUUSD", side=1, lots=0.01, entry=2000, stop=1987,
+                contract_size=100), ev("copilot_close", T - 60, ticket_id="a", pnl=10.0),
+             ev("copilot_fill", T - 30, ticket_id="b", symbol="XAUUSD", side=1, lots=0.01, entry=2000, stop=1987,
+                contract_size=100)]
+    q = {"XAUUSD": {"bid": 2005.0, "ask": 2005.25}}                                     # +$10 closed, +$5 floating
+    a = cp.account(p, today, q, T)
+    assert a["day_pnl"] == pytest.approx(15.0) and a["profit_cap_hit"]
+    t = cp.ticket(sig(), cp.load_strategies().strategies["xau_ny_mom"], p, a, q["XAUUSD"], None, today, T)
+    assert not t["approved"] and "daily profit cap $14.50" in {c["name"] for c in t["checks"] if not c["ok"]}
+    assert not cp.account(p, today[:2], q, T)["profit_cap_hit"]                        # $10 < $14.50
+    assert not cp.account(P, today, q, T)["profit_cap_hit"]                            # cap 0 = off
+
+
 def sig(**k):
     return {"strategy": "xau_ny_mom", "symbol": "XAUUSD", "side": 1, "t_signal": int(T), "entry": 2000.0,
             "stop": 1987.0, "stop_dist": 13.0, "exit_utc": int(T) + 3600, "act_by_utc": int(T) + 900, "day": 1,

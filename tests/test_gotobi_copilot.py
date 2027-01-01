@@ -94,3 +94,10 @@ def test_config_schema_needs_et_times_except_for_gotobi_and_a_spread_limit():
     with pytest.raises(ValueError, match="max_spread"):
         cp.StrategyParams.model_validate({k: v for k, v in base.items() if k != "max_spread_pips"})
     assert {"usdjpy_lon_trend_mom", "gotobi_postfix_short"} <= set(cp.LIVE_RULES)
+
+
+def test_january_2027_gotobi_dates_and_first_live_trigger():
+    from datetime import date  # noqa: PLC0415
+    from msle.strategies.gotobi import gotobi_dates  # noqa: PLC0415
+    assert [d.day for d in gotobi_dates(2027, 2027) if d.month == 1] == [5, 8, 15, 20, 25, 29]   # 10th Sun -> Fri 8th
+    assert date(2027, 1, 5).weekday() == 1                          # Tuesday: 00:55 UTC = 09:55 JST = 06:25 IST
