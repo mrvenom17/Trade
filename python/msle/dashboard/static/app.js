@@ -923,14 +923,27 @@ setInterval(() => { if ($("#tab-live").classList.contains("active")) loadCopilot
 loadCopilot();
 
 let NEWS = null;
+function renderNewsSync(n) {
+  const m = n.sync?.meta || {}, cd = n.sync?.cooldown_s || 0;
+  const last = m.last_success_utc ? `last sync ${m.last_success_utc.slice(0, 16).replace("T", " ")} UTC · FF week ${m.week} · ${m.ff_events} red-folder events` : "never synced";
+  const err = m.last_result === "error" ? ` · last attempt failed: ${m.last_error}` : "";
+  $("#news-sync").textContent = `${last}${err}${cd > 0 ? ` · next request in ${Math.ceil(cd / 60)} min` : ""}`;
+}
+$("#btn-news-sync").addEventListener("click", async () => {
+  try { const r = await api("/api/news/sync", { method: "POST" }); toast(r.message, "ok"); }
+  catch (e) { toast(e.message, "err"); }
+});
 function renderNewsStatus(n) {
-  const box = $("#news-alert"), key = JSON.stringify([n.error, n.blocked, n.valid_until]);
+  renderNewsSync(n);
+  const box = $("#news-alert"), key = JSON.stringify([n.error, n.blocked, n.valid_until, n.warnings]);
   if (box.dataset.k === key) return;                       // keep the pulse animation running between 1 s pushes
   box.dataset.k = key;
   if (n.error) return box.replaceChildren(h("div", { class: "alert blocked" }, n.error));
   const expired = n.blocked && n.blocked.startsWith("news calendar expired");
-  box.replaceChildren(expired ? h("div", { class: "alert" }, `⚠ Calendar expired (valid until ${n.valid_until}): every new entry is refused until it is updated.`)
-    : n.blocked ? h("div", { class: "alert blocked" }, n.blocked) : h("div", { class: "alert ok" }, `Clear · calendar valid until ${n.valid_until}`));
+  const through = (n.valid_through || n.valid_until || "").slice(0, 16).replace("T", " ");
+  box.replaceChildren(expired ? h("div", { class: "alert blocked" }, `⚠ Calendar expired (valid through ${through} UTC): every new entry is refused until the ForexFactory sync succeeds.`)
+    : n.blocked ? h("div", { class: "alert blocked" }, n.blocked) : h("div", { class: "alert ok" }, `Clear · calendar valid through ${through} UTC`),
+    ...(n.warnings || []).map((w) => h("div", { class: "alert" }, `⚠ ${w}`)));
 }
 function renderEvents() {
   const now = Date.now(), d = NEWS;

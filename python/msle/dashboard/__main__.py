@@ -13,7 +13,7 @@ def main():
 
     from .api import create_app                                               # noqa: PLC0415
     os.chdir(Path(__file__).resolve().parents[3])                             # repo root, as the engine and cli expect
-    uvicorn.run(create_app(args.journal, port=args.port), host="127.0.0.1", port=args.port, log_level="warning")
+    uvicorn.run(create_app(args.journal, port=args.port, news_autosync=True), host="127.0.0.1", port=args.port, log_level="warning")
 
 
 if __name__ == "__main__":

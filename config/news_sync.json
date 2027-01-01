@@ -1,0 +1,8 @@
+{
+  "url": "https://nfs.faireconomy.media/ff_calendar_thisweek.json",
+  "impact": ["High"],
+  "currencies": ["USD", "EUR", "JPY"],
+  "pre_minutes": 5,
+  "post_minutes": 5,
+  "currency_symbols": {"USD": ["*"], "EUR": ["EURUSD.pro"], "JPY": ["USDJPY.pro"]}
+}

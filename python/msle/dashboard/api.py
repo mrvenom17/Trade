@@ -32,6 +32,7 @@ from .. import cli
 from .. import copilot as cp
 from ..config import CONFIG_DIR
 from ..journal import Journal
+from .. import news_sync
 from ..news import load_news
 from . import research_bridge as rb
 from .config_manager import ConfigManager
@@ -131,14 +132,23 @@ class ConfigReq(Model):
 
 def create_app(journal: str | None = None, trades_dir: Path = rb.TRADES, data_dir: Path = rb.DATA,
                config_dir: Path = CONFIG_DIR, cfg: ConfigManager | None = None, wall=None,
-               allowed_hosts=HOSTS, port: int = 8000) -> FastAPI:
+               allowed_hosts=HOSTS, port: int = 8000, news_autosync: bool = False) -> FastAPI:
     import time                                                               # noqa: PLC0415
     wall = wall or time.time
     jpath = journal or os.environ.get("MSLE_JOURNAL") or str(config_dir.parent / "data" / "msle.sqlite")
     cfg = cfg or ConfigManager(config_dir)
     jobs, ingest = rb.Jobs(), IngestMonitor(data_dir)
     origins = {f"http://{h}:{port}" for h in HOSTS}
-    app = FastAPI(title="MSLE Mission Control", docs_url="/api/docs", redoc_url=None)
+    news_paths = news_sync.paths(config_dir)
+
+    @contextlib.asynccontextmanager
+    async def lifespan(_app):
+        task = asyncio.create_task(news_sync.run_forever(news_paths)) if news_autosync else None
+        yield
+        if task:
+            task.cancel()
+
+    app = FastAPI(title="MSLE Mission Control", docs_url="/api/docs", redoc_url=None, lifespan=lifespan)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(allowed_hosts))
 
     @app.middleware("http")
@@ -295,6 +305,8 @@ def create_app(journal: str | None = None, trades_dir: Path = rb.TRADES, data_di
             cal = load_news(config_dir / "news_blackout.json")
             nxt = cal.next_event(now)
             out["news"] = {"blocked": cal.blocked(now), "valid_until": str(cal.valid_until),
+                           "valid_through": cal.through.isoformat(), "warnings": list(cal.warnings),
+                           "sync": news_sync.status(news_paths, now),
                            "next": {"utc": nxt[0].isoformat(), "name": nxt[1],
                                     "blackout_in_s": (nxt[0] - cal.before - now).total_seconds()} if nxt else None}
         except Exception as e:                                               # shown, never fatal
@@ -383,6 +395,22 @@ def create_app(journal: str | None = None, trades_dir: Path = rb.TRADES, data_di
         snap["feed"] = "replay" if isinstance(feed, cp.ReplayFeed) else "mt5"
         snap["replay_utc"] = pilot["replay"].isoformat() if snap["feed"] == "replay" else None
         return snap, feed, j, ev
+
+    @app.get("/api/news/sync")
+    def news_sync_status():
+        return jsafe(news_sync.status(news_paths))
+
+    @app.post("/api/news/sync")
+    def news_sync_now():
+        try:
+            r = news_sync.sync(news_paths)
+        except news_sync.Cooldown as e:
+            raise HTTPException(429, str(e)) from e
+        except news_sync.SyncError as e:
+            raise HTTPException(502, f"ForexFactory sync failed, cached calendar kept: {e}") from e
+        return jsafe({k: v for k, v in r.items() if k != "red_folder"} | {"message": (
+            f"FF week {r['week']}: {r['ff_events']} red-folder events (+ manual = {r['events']}), "
+            f"valid through {r['valid_through']}")})
 
     @app.get("/api/copilot")
     def copilot():

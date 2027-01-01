@@ -1,0 +1,26 @@
+{
+  "note": "Manual blackout events, merged into config/news_blackout.json by every msle.news_sync run and never written by it. symbols: [\"*\"] = every symbol. Times in UTC ending in Z.",
+  "events": [
+    {
+      "utc": "2027-01-05T15:00:00Z",
+      "name": "US ISM Manufacturing PMI + JOLTS (10:00 ET; ISM-confirmed, JOLTS unconfirmed)",
+      "symbols": [
+        "*"
+      ]
+    },
+    {
+      "utc": "2027-01-07T15:00:00Z",
+      "name": "US ISM Services PMI (10:00 ET; ISM-confirmed)",
+      "symbols": [
+        "*"
+      ]
+    },
+    {
+      "utc": "2027-01-08T13:30:00Z",
+      "name": "US Non-Farm Payrolls, Dec 2026 (08:30 ET; BLS-confirmed)",
+      "symbols": [
+        "*"
+      ]
+    }
+  ]
+}

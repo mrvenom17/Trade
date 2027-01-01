@@ -419,7 +419,13 @@ def snapshot(profile: AccountProfile, strats: StrategiesFile, feed, events: list
     quotes = {s.symbol: q for s in enabled.values() if (q := feed.quote(s.symbol))}
     acct = account(profile, events, quotes, now, feed.account())
     tickets, errors = [], []
-    nb = "replay" if news == "replay" else news.blocked(datetime.fromtimestamp(now, UTC)) if news else None
+    dt = datetime.fromtimestamp(now, UTC)
+    nb = "replay" if news == "replay" else news.blocked(dt) if news else None          # any symbol (banner)
+    if news and news != "replay":
+        errors += [f"news: {w}" for w in news.warnings]                                 # Tentative / All Day
+        if now > news.through.timestamp():
+            errors.append(f"NEWS CALENDAR EXPIRED (valid through {news.through:%Y-%m-%d %H:%M} UTC): every new entry "
+                          "is refused until the ForexFactory sync succeeds (Sync FF News Now) or the file is updated")
     for k, p in enabled.items():
         b = feed.bars(p.symbol)
         if b is None:
@@ -431,7 +437,8 @@ def snapshot(profile: AccountProfile, strats: StrategiesFile, feed, events: list
             errors.append(f"{k}: {e}")
             continue
         if sig:
-            t = ticket(sig, p, profile, acct, quotes.get(p.symbol), nb, events, now)
+            t = ticket(sig, p, profile, acct, quotes.get(p.symbol),
+                       nb if nb == "replay" or not news else news.blocked(dt, p.symbol), events, now)
             t["shadow"] = shadow(t, p, b, quotes.get(p.symbol), write=isinstance(feed, MT5Feed))
             tickets.append(t)
     if acct["profit_cap_hit"] and acct["open_positions"]:

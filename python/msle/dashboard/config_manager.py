@@ -48,7 +48,10 @@ class RiskEdit(Strict):
 
 class NewsEvent(Strict):
     utc: str
-    name: Annotated[str, Field(min_length=1, max_length=120)] = "high-impact news"
+    name: Annotated[str, Field(min_length=1, max_length=160)] = "high-impact news"
+    symbols: Annotated[list[Annotated[str, Field(pattern=r"^(\*|[A-Za-z0-9._#-]{2,20})$")]], Field(min_length=1)] | None = None
+    currency: str | None = None
+    source: str | None = None
 
     @field_validator("utc")
     @classmethod
@@ -61,6 +64,11 @@ class NewsEvent(Strict):
 
 class NewsFile(Strict):
     valid_until: date
+    valid_through: str | None = None                  # written by msle.news_sync (Friday 23:59 UTC of the FF week)
+    source: str | None = None
+    synced_utc: str | None = None
+    week: str | None = None
+    warnings: list[dict] = []
     minutes_before: Annotated[int, Field(ge=0, le=240)] = 5
     minutes_after: Annotated[int, Field(ge=0, le=240)] = 5
     flatten: bool = False

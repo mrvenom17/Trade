@@ -1,14 +1,31 @@
 """Week-1 live dry run (2027-01-04..08) through copilot.snapshot with the real config files: the Book 1 profile,
 the Alpha .pro symbols, the week's news blackout, and synthetic MT5-like bars / quotes (no MT5, nothing sent)."""
+import json
+import tempfile
 from datetime import UTC, datetime
+from pathlib import Path
 
 import numpy as np
 import pytest
 
 from msle import copilot as cp
+from msle import news_sync as ns
+from msle.config import CONFIG_DIR
 from msle.news import NewsCalendar, load_news
 
-PROFILE, STRATS, NEWS = cp.load_profile(), cp.load_strategies(), load_news()
+
+def week1_calendar():
+    """Sunday's sync result as the pipeline builds it: the manual week-1 events, valid through Fri Jan 8 23:59 UTC
+    (independent of whatever the last live sync wrote to config/news_blackout.json)."""
+    parsed = {"events": [], "warnings": [], "valid_through": "2027-01-08T23:59:00Z", "week": "2027-01-03 .. 2027-01-09"}
+    doc = ns.build(parsed, json.loads((CONFIG_DIR / "news_blackout_manual.json").read_text()), ns.DEFAULTS,
+                   datetime(2027, 1, 3, 7, tzinfo=UTC))
+    with tempfile.TemporaryDirectory() as d:
+        (Path(d) / "n.json").write_text(json.dumps(doc))
+        return load_news(Path(d) / "n.json")
+
+
+PROFILE, STRATS, NEWS = cp.load_profile(), cp.load_strategies(), week1_calendar()
 
 
 class Feed:
@@ -55,8 +72,7 @@ def test_live_config_is_book1_on_alpha_pro_symbols():
     assert all(v.risk_pct == 0.25 for v in s.values())
 
 
-@pytest.mark.parametrize("utc, name", [("2027-01-05T15:00", "ISM Manufacturing"), ("2027-01-06T15:00", "ISM Services"),
-                                       ("2027-01-07T15:00", "ISM Services"), ("2027-01-08T13:30", "Non-Farm")])
+@pytest.mark.parametrize("utc, name", [("2027-01-05T15:00", "ISM Manufacturing"), ("2027-01-07T15:00", "ISM Services"), ("2027-01-08T13:30", "Non-Farm")])
 def test_week1_calendar_blocks_plus_minus_5_minutes(utc, name):
     t = datetime.fromisoformat(utc).replace(tzinfo=UTC).timestamp()
     at = lambda m: NEWS.blocked(datetime.fromtimestamp(t + m * 60, UTC))   # noqa: E731
@@ -64,9 +80,13 @@ def test_week1_calendar_blocks_plus_minus_5_minutes(utc, name):
     assert at(-5.01) is None and at(5) is None
 
 
+def test_no_blackout_on_wednesday_jan_6_at_10_et():
+    assert NEWS.blocked(datetime(2027, 1, 6, 15, 0, tzinfo=UTC)) is None             # ISM Services is Thu Jan 7
+
+
 def test_calendar_fails_closed_after_the_week():
-    assert "expired" in NEWS.blocked(datetime(2027, 1, 10, 0, 1, tzinfo=UTC))
-    assert NEWS.blocked(datetime(2027, 1, 9, 23, 59, tzinfo=UTC)) is None
+    assert "expired" in NEWS.blocked(datetime(2027, 1, 9, 0, 0, tzinfo=UTC))
+    assert NEWS.blocked(datetime(2027, 1, 8, 23, 58, tzinfo=UTC)) is None
 
 
 def test_tuesday_gotobi_0625_ist_ticket_end_to_end():
