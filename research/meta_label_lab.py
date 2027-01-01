@@ -58,9 +58,10 @@ BLOCK, REPS, SEED = 10, 2000, 7
 
 # ---- events ----------------------------------------------------------------------------------------------------
 def bars(sym, data_dir=DATA) -> dict:
-    m1 = load_m1([Path(data_dir) / f"{sym.lower()}_m1_{y}.parquet" for y in YEARS]).select("ts", "bid_h", "bid_l", "bid_c")
+    cols = ("bid_o", "bid_h", "bid_l", "bid_c")
+    m1 = load_m1([Path(data_dir) / f"{sym.lower()}_m1_{y}.parquet" for y in YEARS]).select("ts", *cols)
     return {"ts": m1["ts"].dt.epoch("s").to_numpy().astype(np.int64),
-            **{k: m1[k].to_numpy().astype(np.float64) for k in ("bid_h", "bid_l", "bid_c")}}
+            **{k: m1[k].to_numpy().astype(np.float64) for k in cols}}
 
 
 def events(data_dir=DATA) -> pd.DataFrame:
@@ -270,6 +271,424 @@ def freeze(ev: pd.DataFrame, summary: dict) -> dict:
     return man
 
 
+# ==== v2 ablation: ML additions & overfitting audit (research only; never changes Model 0 or the v1 artifact) ====
+# Pre-declared (2027-01-01, before any v2 result was seen). Blocks, computed from BID M1 bars closed by event_start:
+#   cross_asset:  usd_impulse_1h / _4h = side * usd_sign(symbol) * mean(-z(EURUSD), +z(USDJPY)), z = close-to-close
+#                 return over 1 h (4 h) / H1 ATR14 (x sqrt(4) for 4 h); usd_sign: USDJPY +1, XAUUSD / EURUSD /
+#                 USATECHIDXUSD -1 (a long in them is short USD).
+#                 nas_risk_sentiment_4h = side * risk_beta(symbol) * z_4h(USATECHIDXUSD); risk_beta: XAUUSD -1
+#                 (haven), the others +1.
+#                 cross_market_vol_sync = mean H1-ATR percentile (as v1 atr_percentile) over the 4 symbols.
+#                 A symbol whose last bar is > 3 h old (closed market) drops out; a feature with no input = 0
+#                 (vol_sync 0.5).
+#   structure_exhaustion (NY trading day, 17:00 ET reset; ATR14 = daily ATR of the 14 completed days before):
+#                 prev_day_range_atr, intraday_range_used_atr (session high - low up to entry),
+#                 overnight_gap_atr = side * (session open - prior close) / ATR14, is_monday, is_friday,
+#                 is_month_end_window (the trading date is one of its month's last 3 weekdays).
+# Sets: v1_base, v2_cross_asset, v2_structure, v2_combined (C grid / 10 = strong L2). Models: calibrated L2 logistic,
+# HistGradientBoosting (depth 2, >= 60 per leaf, 50 / 150 iterations), Huber E[R]. Policies (thresholds and
+# normalisation on each fold's calibration segment): half_bottom_q (0.5x bottom quartile), risk_neutral_tier
+# (0.70x bottom quartile / 1.10x rest, scaled to mean 1.00x), risk_neutral_continuous (clip(1 + 0.35 z(E[R]),
+# 0.65, 1.35), scaled to mean 1.00x). Validation: expanding purged walk-forward 2022-2026 and CPCV (6 time
+# blocks, 2 test blocks = 15 splits, purge + 1-day embargo on both sides of every test block). PBO: share of
+# CPCV splits where the in-sample-best config ranks in the bottom half out of sample. DSR: Bailey / Lopez de Prado,
+# on the daily (policy - Model 0) R series, N_trials = every config x universe in this study.
+import itertools                                                              # noqa: E402
+
+from scipy import stats                                                       # noqa: E402
+from sklearn.metrics import average_precision_score                           # noqa: E402
+
+CROSS = ["usd_impulse_1h", "usd_impulse_4h", "nas_risk_sentiment_4h", "cross_market_vol_sync"]
+STRUCT = ["prev_day_range_atr", "intraday_range_used_atr", "overnight_gap_atr", "is_monday", "is_friday",
+          "is_month_end_window"]
+SETS = {"v1_base": sm.FEATURES, "v2_cross_asset": sm.FEATURES + CROSS, "v2_structure": sm.FEATURES + STRUCT,
+        "v2_combined": sm.FEATURES + CROSS + STRUCT}
+SYMS4 = ("XAUUSD", "EURUSD", "USATECHIDXUSD", "USDJPY")
+USD_SIGN = {"USDJPY": 1.0, "XAUUSD": -1.0, "EURUSD": -1.0, "USATECHIDXUSD": -1.0}
+RISK_BETA = {"XAUUSD": -1.0, "EURUSD": 1.0, "USATECHIDXUSD": 1.0, "USDJPY": 1.0}
+STALE_S = 3 * 3600
+POLICIES = ["half_bottom_q logreg", "half_bottom_q gbdt", "half_bottom_q huber", "risk_neutral_tier logreg",
+            "risk_neutral_tier gbdt", "risk_neutral_tier huber", "risk_neutral_continuous huber"]
+CPCV_N, CPCV_K = 6, 2
+
+
+def h1_table(b) -> dict:
+    """Hourly (UTC) bars of the M1 series: hour end time, close, ATR14 and its rank in the last 240 values."""
+    hr = b["ts"] // 3600
+    st = np.flatnonzero(np.r_[True, np.diff(hr) != 0])
+    H, L = np.maximum.reduceat(b["bid_h"], st), np.minimum.reduceat(b["bid_l"], st)
+    C = b["bid_c"][np.r_[st[1:] - 1, len(hr) - 1]]
+    tr = np.r_[np.nan, np.maximum(H[1:] - L[1:], np.maximum(abs(H[1:] - C[:-1]), abs(L[1:] - C[:-1])))]
+    atr = pd.Series(tr).rolling(sm.ATR_N).mean()
+    pct = atr.rolling(sm.RANK_N).rank(method="max", pct=True)
+    return {"end": (hr[st] + 1) * 3600, "atr": atr.to_numpy(), "pct": pct.to_numpy()}
+
+
+def day_table(b) -> dict:
+    day = trading_day_ids(b["ts"])
+    st = np.flatnonzero(np.r_[True, np.diff(day) != 0])
+    H, L = np.maximum.reduceat(b["bid_h"], st), np.minimum.reduceat(b["bid_l"], st)
+    O, C = b["bid_o"][st], b["bid_c"][np.r_[st[1:] - 1, len(day) - 1]]
+    tr = np.r_[H[0] - L[0], np.maximum(H[1:] - L[1:], np.maximum(abs(H[1:] - C[:-1]), abs(L[1:] - C[:-1])))]
+    return {"day": day[st], "first": st, "H": H, "L": L, "O": O, "C": C,
+            "atr": pd.Series(tr).rolling(14).mean().to_numpy()}
+
+
+def close_at(b, t) -> tuple[float, int]:
+    """Last close of a bar closed by t, and that bar's open time (np.nan, 0 if none)."""
+    j = int(np.searchsorted(b["ts"], t - 60, side="right"))
+    return (float(b["bid_c"][j - 1]), int(b["ts"][j - 1])) if j else (np.nan, 0)
+
+
+def z_ret(b, h1, t, hours) -> float:
+    c, tc = close_at(b, t)
+    c0, t0 = close_at(b, t - hours * 3600)
+    k = int(np.searchsorted(h1["end"], t, side="right")) - 1                  # last complete hour
+    a = h1["atr"][k] if k >= 0 else np.nan
+    if not (t - tc <= STALE_S and tc - t0 >= hours * 3600 - STALE_S and a > 0):
+        return np.nan
+    return float((c - c0) / (a * np.sqrt(hours)))
+
+
+def atr_pct(h1, b, t) -> float:
+    k = int(np.searchsorted(h1["end"], t, side="right")) - 1
+    _, tc = close_at(b, t)
+    return float(h1["pct"][k]) if k >= 0 and t - tc <= STALE_S else np.nan
+
+
+def month_end_window(d) -> bool:
+    last = pd.Timestamp(d) + pd.offsets.MonthEnd(0)
+    return pd.Timestamp(d) in set(pd.bdate_range(last.replace(day=1), last)[-3:])
+
+
+def v2_features(sym, side, t, B, H1, D) -> dict:
+    """The 10 v2 features of one event (strictly from bars closed by t)."""
+    zs = {s: (z_ret(B[s], H1[s], t, 1), z_ret(B[s], H1[s], t, 4)) for s in ("EURUSD", "USDJPY", "USATECHIDXUSD")}
+    imp = lambda i: np.nanmean([-zs["EURUSD"][i], zs["USDJPY"][i]]) if np.isfinite([zs["EURUSD"][i], zs["USDJPY"][i]]).any() else 0.0  # noqa: E731
+    vs = [atr_pct(H1[s], B[s], t) for s in SYMS4]
+    b, d = B[sym], D[sym]
+    did = int(trading_day_ids(np.array([t]))[0])
+    k = int(np.searchsorted(d["day"], did))
+    j = int(np.searchsorted(b["ts"], t - 60, side="right"))
+    out = {"usd_impulse_1h": side * USD_SIGN[sym] * imp(0), "usd_impulse_4h": side * USD_SIGN[sym] * imp(1),
+           "nas_risk_sentiment_4h": side * RISK_BETA[sym] * (zs["USATECHIDXUSD"][1] if np.isfinite(zs["USATECHIDXUSD"][1]) else 0.0),
+           "cross_market_vol_sync": float(np.nanmean(vs)) if np.isfinite(vs).any() else 0.5}
+    if k < 15 or k >= len(d["day"]) or d["day"][k] != did or not d["atr"][k - 1] > 0:
+        return {**out, **dict.fromkeys(STRUCT, np.nan)}
+    atr = d["atr"][k - 1]
+    f0 = d["first"][k]
+    intr = (b["bid_h"][f0:j].max() - b["bid_l"][f0:j].min()) / atr if j > f0 else 0.0
+    date = (datetime.fromtimestamp(t, UTC).astimezone(sm_et()) + pd.Timedelta(hours=7)).date()
+    return {**out, "prev_day_range_atr": float((d["H"][k - 1] - d["L"][k - 1]) / atr),
+            "intraday_range_used_atr": float(intr), "overnight_gap_atr": float(side * (d["O"][k] - d["C"][k - 1]) / atr),
+            "is_monday": float(date.weekday() == 0), "is_friday": float(date.weekday() == 4),
+            "is_month_end_window": float(month_end_window(date))}
+
+
+def sm_et():
+    from msle.features import NY                                             # noqa: PLC0415
+    return NY
+
+
+def events_v2(ev: pd.DataFrame, data_dir=DATA) -> pd.DataFrame:
+    B = {s: bars(s, data_dir) for s in SYMS4}
+    H1, D = {s: h1_table(B[s]) for s in SYMS4}, {s: day_table(B[s]) for s in SYMS4}
+    rows = [v2_features(r.symbol, r.direction, r.event_start, B, H1, D) for r in ev.itertuples()]
+    return pd.concat([ev.reset_index(drop=True), pd.DataFrame(rows)], axis=1)
+
+
+# ---- v2 models / policies ----------------------------------------------------------------------------------------
+def X2(df, onehot, feats):
+    return np.column_stack([df[feats].to_numpy(float)] + [(df["strategy_id"] == s).to_numpy(float) for s in onehot])
+
+
+def fit_v2(fit, val, cal, onehot, feats, strong) -> dict:
+    Xf, Xv, Xc = (X2(d, onehot, feats) for d in (fit, val, cal))
+    yf, yv, yc = fit["label"].to_numpy(), val["label"].to_numpy(), cal["label"].to_numpy()
+    ll = lambda m: log_loss(yv, m.predict_proba(Xv)[:, 1], labels=[0, 1])      # noqa: E731
+    grid = [c / 10 for c in C_GRID] if strong else C_GRID
+    lr = min((make_pipeline(StandardScaler(), LogisticRegression(alpha=1 / c, max_iter=3000)).fit(Xf, yf) for c in grid), key=ll)
+    gb = min((HistGradientBoostingClassifier(max_depth=2, min_samples_leaf=60, learning_rate=0.05, max_iter=it,
+                                             l2_regularization=1.0, random_state=SEED).fit(Xf, yf) for it in ITERS), key=ll)
+    hu = min((make_pipeline(StandardScaler(), HuberRegressor(alpha=a * (10 if strong else 1), max_iter=2000))
+              .fit(Xf, fit["net_pnl_r"]) for a in ALPHAS),
+             key=lambda m: float(np.mean((m.predict(Xv) - val["net_pnl_r"].to_numpy()) ** 2)))
+    g = {"logreg": CalibratedClassifierCV(FrozenEstimator(lr), method="sigmoid").fit(Xc, yc),
+         "gbdt": CalibratedClassifierCV(FrozenEstimator(gb), method="sigmoid").fit(Xc, yc), "huber": hu,
+         "onehot": list(onehot), "feats": feats, "base_rate": float(np.r_[yf, yv].mean())}
+    sc = scores2(g, cal)
+    g["cal"] = {k: {"q25": float(np.quantile(v, 0.25)), "mean": float(np.mean(v)), "std": float(np.std(v)) or 1.0}
+                for k, v in sc.items()}
+    g["norm"] = {p: 1.0 / float(np.mean(raw_size(p, sc, g))) for p in POLICIES}
+    return g
+
+
+def scores2(g, df) -> dict:
+    X = X2(df, g["onehot"], g["feats"])
+    return {"logreg": g["logreg"].predict_proba(X)[:, 1], "gbdt": g["gbdt"].predict_proba(X)[:, 1], "huber": g["huber"].predict(X)}
+
+
+def raw_size(pol, sc, g) -> np.ndarray:
+    kind, head = pol.rsplit(" ", 1)
+    s, c = sc[head], g["cal"][head]
+    if kind == "half_bottom_q":
+        return np.where(s < c["q25"], 0.5, 1.0)
+    if kind == "risk_neutral_tier":
+        return np.where(s < c["q25"], 0.70, 1.10)
+    return np.clip(1 + 0.35 * (s - c["mean"]) / c["std"], 0.65, 1.35)
+
+
+def size2(pol, sc, g) -> np.ndarray:
+    w = raw_size(pol, sc, g)
+    return w * g["norm"][pol] if pol.startswith("risk_neutral") else w
+
+
+def frame_scores(g, df, tag="") -> pd.DataFrame:
+    sc = scores2(g, df)
+    out = pd.DataFrame({"event_id": df["event_id"].to_numpy(), "p_logreg": sc["logreg"], "p_gbdt": sc["gbdt"],
+                        "e_huber": sc["huber"], "p_base": g["base_rate"]})
+    for p in POLICIES:
+        out[p] = size2(p, sc, g)
+    return out
+
+
+def segments(train: pd.DataFrame):
+    """fit / val / cal (70 / 15 / 15, chronological, purged) of a training set."""
+    train = train.sort_values("event_start")
+    n = len(train)
+    c1, c2 = int(n * 0.70), int(n * 0.85)
+    cal = train.iloc[c2:]
+    val = purge(train.iloc[c1:c2], int(cal["event_start"].min()))
+    fit = purge(train.iloc[:c1], int(val["event_start"].min()))
+    return fit, val, cal
+
+
+def cpcv_splits(times: np.ndarray):
+    """(train mask fn, test block ids) for the 15 CPCV splits: 6 equal-count time blocks, 2 test blocks each."""
+    edges = np.quantile(times, np.linspace(0, 1, CPCV_N + 1))
+    edges[-1] += 1
+    return edges, list(itertools.combinations(range(CPCV_N), CPCV_K))
+
+
+def cpcv_train_test(df, edges, test_blocks):
+    blk = np.clip(np.searchsorted(edges, df["event_start"].to_numpy(), side="right") - 1, 0, CPCV_N - 1)
+    test = df[np.isin(blk, test_blocks)]
+    train = df[~np.isin(blk, test_blocks)]
+    for b_ in test_blocks:                                                   # purge + embargo around each test block
+        tb = df[blk == b_]
+        if len(tb):
+            a, z = tb["event_start"].min(), tb["event_end"].max()
+            train = train[(train["event_end"] < a - EMBARGO) | (train["event_start"] > z + EMBARGO)]
+    return train, test
+
+
+GROUPS_V2 = {"momentum": ["xau_ny_mom", "nas100_open_mom", "usdjpy_lon_trend_mom"], "#4": ["eurusd_fade_short"]}
+
+
+def run_v2(ev2: pd.DataFrame):
+    """Walk-forward OOS sizes per set / policy, and CPCV IS / OOS delta-expectancy per split."""
+    wf, cp_rows = {}, []
+    edges, combos = cpcv_splits(ev2[ev2["strategy_id"] != "gotobi_postfix_short"]["event_start"].to_numpy())
+    for st, feats in SETS.items():
+        strong = st == "v2_combined"
+        parts = []
+        for grp, strats in GROUPS_V2.items():
+            e = ev2[ev2["strategy_id"].isin(strats)].dropna(subset=feats).reset_index(drop=True)
+            onehot = strats if len(strats) > 1 else []
+            for _, fit, val, cal, test in folds(e):
+                g = fit_v2(fit, val, cal, onehot, feats, strong)
+                parts.append(frame_scores(g, test).assign(group=grp))
+            for i, tb in enumerate(combos):
+                train, test = cpcv_train_test(e, edges, tb)
+                g = fit_v2(*segments(train), onehot, feats, strong)
+                for seg, d in (("IS", train), ("OOS", test)):
+                    f = frame_scores(g, d).merge(d[["event_id", "event_start", "net_pnl_r", "strategy_id"]], on="event_id")
+                    for p in POLICIES:
+                        cp_rows.append({"set": st, "group": grp, "split": i, "seg": seg, "policy": p,
+                                        "d_exp": d_exp(f["net_pnl_r"].to_numpy(), f[p].to_numpy())})
+        wf[st] = pd.concat(parts, ignore_index=True)
+    return wf, pd.DataFrame(cp_rows)
+
+
+def d_exp(r, s) -> float:
+    return float((s * r).sum() / s.sum() - r.mean()) if s.sum() > 0 else np.nan
+
+
+def pbo(cp: pd.DataFrame, group: str, sets=None) -> float:
+    """CSCV PBO over the configs (set x policy) of one group: share of splits whose IS-best is below the OOS median."""
+    d = cp[cp["group"] == group]
+    if sets:
+        d = d[d["set"].isin(sets)]
+    lam = []
+    for _, sp in d.groupby("split"):
+        is_ = sp[sp["seg"] == "IS"].set_index(["set", "policy"])["d_exp"]
+        oos = sp[sp["seg"] == "OOS"].set_index(["set", "policy"])["d_exp"]
+        best = is_.idxmax()
+        rank = (oos.rank(method="average")[best]) / (len(oos) + 1)           # relative rank in (0, 1)
+        lam.append(np.log(rank / (1 - rank)))
+    return float(np.mean(np.array(lam) <= 0)) if lam else np.nan
+
+
+def daily_delta(t_in, r, s) -> np.ndarray:
+    """Daily (policy - Model 0) R over every weekday of the span."""
+    day = pd.to_datetime(trading_day_ids(np.asarray(t_in)) * 86400, unit="s").normalize()
+    d = pd.Series((s - 1.0) * r, index=day).groupby(level=0).sum()
+    idx = pd.bdate_range(d.index.min(), d.index.max())
+    return d.reindex(idx, fill_value=0.0).to_numpy()
+
+
+def dsr(x: np.ndarray, sr_all: np.ndarray) -> float:
+    """Deflated Sharpe (per-period SR of x vs the expected max SR of len(sr_all) trials under H0)."""
+    n, T = len(sr_all), len(x)
+    sd = x.std(ddof=1)
+    if T < 30 or not sd > 0:
+        return np.nan
+    sr = x.mean() / sd
+    g = 0.5772156649
+    sr0 = np.sqrt(np.var(sr_all, ddof=1)) * ((1 - g) * stats.norm.ppf(1 - 1 / n) + g * stats.norm.ppf(1 - 1 / (n * np.e)))
+    sk, ku = stats.skew(x), stats.kurtosis(x, fisher=False)
+    return float(stats.norm.cdf((sr - sr0) * np.sqrt(T - 1) / np.sqrt(max(1e-12, 1 - sk * sr + (ku - 1) / 4 * sr ** 2))))
+
+
+def universes(ev2, wf_set: pd.DataFrame) -> dict:
+    """OOS event frames (with sizes) per universe: momentum, #4, Book 1 (#2 #7 #4 + Gotobi 1x)."""
+    o = ev2.merge(wf_set, on="event_id")
+    got = ev2[(ev2["strategy_id"] == "gotobi_postfix_short") & ev2["year"].isin(list(TEST_YEARS))].copy()
+    for p in POLICIES:
+        got[p] = 1.0
+    b1 = pd.concat([o[o["strategy_id"].isin(["nas100_open_mom", "usdjpy_lon_trend_mom", "eurusd_fade_short"])], got],
+                   ignore_index=True)
+    return {"Momentum #1/#2/#7": o[o["group"] == "momentum"], "#4": o[o["group"] == "#4"],
+            "Book 1": b1.sort_values("event_start", ignore_index=True)}
+
+
+def ablation_tables(ev2, wf, cp, rng):
+    q_rows, p_rows, deltas = [], [], {}
+    for st in SETS:
+        U = universes(ev2, wf[st])
+        for grp, lab_ in (("momentum", "Momentum #1/#2/#7"), ("#4", "#4")):
+            u = U[lab_]
+            y = u["label"].to_numpy()
+            row = {"set": st, "universe": lab_, "n": len(u), "brier_base": brier_score_loss(y, u["p_base"]),
+                   "logloss_base": log_loss(y, u["p_base"], labels=[0, 1]), "pr_auc_base": float(y.mean())}
+            for h in ("logreg", "gbdt"):
+                row |= {f"brier_{h}": brier_score_loss(y, u[f"p_{h}"]), f"logloss_{h}": log_loss(y, u[f"p_{h}"], labels=[0, 1]),
+                        f"pr_auc_{h}": average_precision_score(y, u[f"p_{h}"])}
+            row["spearman_E[R]"] = float(stats.spearmanr(u["e_huber"], u["net_pnl_r"]).statistic)
+            row["PBO_set"] = pbo(cp, grp, [st])
+            q_rows.append(row)
+        for ulab, u in U.items():
+            r, t = u["net_pnl_r"].to_numpy(), u["event_start"].to_numpy()
+            m0 = perf(t, r, None)
+            p_rows.append({"universe": ulab, "set": st, "policy": "Model 0", "net_R": m0["net_R"], "mean_risk": 1.0,
+                           "exp_R": m0["exp_R"], "sharpe": m0["sharpe"], "mdd_R": m0["mdd_R"]})
+            for p in POLICIES:
+                s = u[p].to_numpy()
+                m = perf(t, r, s)
+                pt, lo, hi = expectancy_ci(day_frame(t, r, s), rng)
+                deltas[(ulab, st, p)] = daily_delta(t, r, s)
+                p_rows.append({"universe": ulab, "set": st, "policy": p, "net_R": m["net_R"], "mean_risk": float(s.mean()),
+                               "exp_R": m["exp_R"], "sharpe": m["sharpe"], "mdd_R": m["mdd_R"], "d_exp_R": pt,
+                               "ci_lo": lo, "ci_hi": hi})
+    P = pd.DataFrame(p_rows).drop_duplicates(["universe", "set", "policy"])
+    P = P[~((P["policy"] == "Model 0") & (P["set"] != "v1_base"))].reset_index(drop=True)
+    P.loc[P["policy"] == "Model 0", "set"] = "-"
+    srs = np.array([x.mean() / x.std(ddof=1) for x in deltas.values() if x.std(ddof=1) > 0])
+    P["DSR"] = [dsr(deltas[(u_, s_, p_)], srs) if p_ != "Model 0" else np.nan for u_, s_, p_ in
+                P[["universe", "set", "policy"]].itertuples(index=False)]
+    Q = pd.DataFrame(q_rows)
+    study = {"N_trials": len(deltas), "PBO momentum (28 configs)": pbo(cp, "momentum"), "PBO #4 (28 configs)": pbo(cp, "#4"),
+             "CPCV splits": int(cp["split"].nunique())}
+    return Q, P, study
+
+
+def prop_check(ev2, wf, P, data_dir=DATA) -> pd.DataFrame:
+    """prop_sim on 2022-01-01..2026-12-29 (the OOS years): Model 0 vs the best risk-neutral Book 1 policy."""
+    import tempfile                                                          # noqa: PLC0415
+
+    import prop_sim as ps                                                    # noqa: PLC0415
+    import run_holdout_2025_2026 as rh                                       # noqa: PLC0415
+    rn = P[(P["universe"] == "Book 1") & P["policy"].str.startswith("risk_neutral")].sort_values("d_exp_R", ascending=False)
+    best = rn.iloc[0]
+    W = rh.Window("oos", rh.date(2022, 1, 1), rh.date(2026, 12, 29), rh.date(2021, 12, 1), False)
+    data = {s: rh.arrays(rh.load(s, W, data_dir)) for s in SYMS4}
+    sizes = ev2[["event_id", "strategy_id", "event_start"]].merge(wf[best["set"]][["event_id", best["policy"]]],
+                                                                   on="event_id", how="left")
+    mult = {(r.strategy_id, int(r.event_start)): (r[3] if np.isfinite(r[3]) else 1.0) for r in sizes.itertuples(index=False)}
+    rows = []
+    with tempfile.TemporaryDirectory() as td:
+        for sid, (sym, ins, hold) in SOURCES.items():
+            df = pd.concat([pd.read_csv(TR / f"{ins}.csv"), pd.read_csv(HO / f"{hold}.csv")]).drop_duplicates("t_in")
+            df.to_csv(Path(td) / f"all__{sid}.csv", index=False)
+            (Path(td) / f"all__{sid}.json").write_text(json.dumps({"symbol": sym}))
+        seal, load_, book_ = ps.SEAL, ps._load, ps.book
+        ps.SEAL, ps._load = 2 ** 40, (lambda sym, data_dir=None: data[sym])
+        ps.paths_of.cache_clear()
+        try:
+            for pol_name, use in (("Model 0", False), (f"{best['set']} / {best['policy']}", True)):
+                def book(risk, rules, trades_dir=ps.TRADES, start=None, end=None, data_dir=None, _use=use):
+                    tr = book_(risk, rules, trades_dir, start, end, data_dir)
+                    if _use:
+                        m = [mult.get((n.split("__", 1)[1], int(t)), 1.0) for n, t in zip(tr["name"], tr["t_in"])]
+                        tr["risk_pct"] = tr["risk_pct"] * np.array(m)
+                    return tr
+                ps.book = book
+                s0, s1 = int(datetime(2022, 1, 1, tzinfo=UTC).timestamp()), int(datetime(2026, 12, 29, tzinfo=UTC).timestamp())
+                for lab_, keys, preset, over in (
+                        ("Book 1 Alpha $2.5K 0.25% + $14.50 cap", ["eurusd_fade_short", "nas100_open_mom", "usdjpy_lon_trend_mom",
+                         "gotobi_postfix_short"], "Alpha Direct $2.5K", {"risk_pct": 0.25, "daily_profit_cap_usd": 14.5}),
+                        ("Book 2 FP 2-Step eval 0.50%", ["xau_ny_mom", "eurusd_fade_short", "nas100_open_mom",
+                         "usdjpy_lon_trend_mom", "gotobi_postfix_short"], "FundingPips 2-Step Std", {"risk_pct": 0.50}),
+                        ("Book 2 FP 2-Step funded 0.35%", ["xau_ny_mom", "eurusd_fade_short", "nas100_open_mom",
+                         "usdjpy_lon_trend_mom", "gotobi_postfix_short"], "FundingPips 2-Step Std",
+                         {"risk_pct": 0.35, "eval_phases": 0})):
+                    o = ps.run({f"all__{k}": None for k in keys}, ps.rules_of({**over, "daily_loss_base": "day_start"}, preset),
+                               s0, s1, trades_dir=Path(td))
+                    rows.append({"account": lab_, "policy": pol_name, "starts": o.get("starts"),
+                                 "pass_%": o.get("phase2_pass_%"), "payout_%": o.get("payout_%"),
+                                 "breach_%": sum((o.get(k) or 0) for k in ("breach_daily_%", "breach_dd_%", "breach_asset_%")),
+                                 "days_to_pass_med": o.get("days_to_pass_med"), "days_to_payout_med": o.get("days_to_payout_med"),
+                                 "full_return_%": o.get("full_return_%")})
+        finally:
+            ps.SEAL, ps._load, ps.book = seal, load_, book_
+            ps.paths_of.cache_clear()
+    return pd.DataFrame(rows), best
+
+
+def md_table(df: pd.DataFrame) -> str:
+    cell = lambda v: f"{v:.3f}" if isinstance(v, float | np.floating) else str(v)   # noqa: E731
+    return "\n".join(["| " + " | ".join(map(str, df.columns)) + " |", "|" + "---|" * len(df.columns)]
+                     + ["| " + " | ".join(cell(v) for v in r) + " |" for r in df.itertuples(index=False)])
+
+
+def ablation_v2(data_dir=DATA) -> str:
+    rng = np.random.default_rng(SEED)
+    ev = events(data_dir)
+    ev2 = events_v2(ev, data_dir)
+    nan = {f: int(ev2[f].isna().sum()) for f in CROSS + STRUCT}
+    ev2 = ev2.dropna(subset=sm.FEATURES + STRUCT).reset_index(drop=True)
+    wf, cp = run_v2(ev2)
+    Q, P, study = ablation_tables(ev2, wf, cp, rng)
+    prop, best = prop_check(ev2, wf, P, data_dir)
+    rn_b1 = P[(P["universe"] == "Book 1") & P["policy"].str.startswith("risk_neutral")]
+    winners = rn_b1[(rn_b1["ci_lo"] > 0) & (rn_b1["DSR"] > 0.95)]
+    gate = ("no policy passes (needs Exp R CI > 0 or Brier < base rate, PBO < 0.25, DSR > 0.95, payout speed kept)"
+            if winners.empty else f"candidates: {winners[['set', 'policy']].to_dict('records')}")
+    txt = ["# ML additions & overfitting audit (v2 ablation)", "",
+           f"generated {datetime.now(UTC).isoformat(timespec='seconds')}; events {len(ev2)} (Gotobi 1x, unscored); "
+           f"pre-declared blocks / sets / models / policies (see meta_label_lab.py v2 header)", "",
+           f"Study: {study}; v2 feature NaNs (dropped or neutral-filled): {nan}", "",
+           "## 1. Model quality & overfitting (walk-forward OOS 2022-2026; PBO from CPCV)", "", md_table(Q), "",
+           "## 2. Risk-neutral expectancy & Sharpe vs Model 0 (walk-forward OOS; d_exp_R CI = day-block bootstrap; "
+           f"DSR on daily policy - Model 0 R, N_trials = {study['N_trials']})", "", md_table(P), "",
+           f"## 3. Prop-sim reality check, 2022-2026 OOS (top risk-neutral Book 1 policy: {best['set']} / {best['policy']}, "
+           f"d_exp_R {best['d_exp_R']:+.3f} [{best['ci_lo']:+.3f}, {best['ci_hi']:+.3f}], DSR {best['DSR']:.3f})", "",
+           md_table(prop), "", f"## Verdict: {gate}", ""]
+    out = "\n".join(txt)
+    (OUT / "ml_ablation_v2_report.md").write_text(out)
+    return out
+
+
 def fmt(df: pd.DataFrame) -> str:
     return df.to_string(index=False, float_format=lambda x: f"{x:.3f}")
 
@@ -278,7 +697,11 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--freeze", action="store_true", help="fit on all events and write models/shadow_meta_v1.*")
     ap.add_argument("--data-dir", type=Path, default=DATA)
+    ap.add_argument("--ablation-v2", action="store_true", help="the pre-declared v2 ablation (writes the report only)")
     args = ap.parse_args(argv)
+    if args.ablation_v2:
+        print(ablation_v2(args.data_dir))
+        return 0
     ev = events(args.data_dir)
     print("events:", ev.groupby(["archetype", "strategy_id"]).agg(n=("label", "size"), win=("label", "mean"),
                                                                     net_R=("net_pnl_r", "mean"),

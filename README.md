@@ -448,6 +448,25 @@ cooldown, 15% consistency, `daily_profit_cap_usd: 14.50` (at the cap: close ever
 `copilot_alert_only`. `config/strategies.json` enables only #4, #2, #7 and Gotobi at 0.25%; #1 and Noise-Area are
 kept, disabled, for Book 2.
 
+### ML: shadow meta-labeler and the v2 ablation (2027-01-01, `meta_label_lab.py`)
+
+`shadow_meta_v1` (`msle/shadow_meta.py`, `models/shadow_meta_v1.*`) scores Co-Pilot tickets log-only: 7 causal
+BID features, calibrated logistic + shallow GBDT `p_win` and Huber `E[R]`, written to `data/shadow_meta_log.jsonl`
+before the outcome; it never changes a lot, stop, check or approval (fail-open). Its purged walk-forward showed no
+edge over Model 0 (Brier worse than the base rate; every expectancy CI spans 0).
+
+**v2 ablation** (`meta_label_lab.py --ablation-v2`, report `research/out/ml_ablation_v2_report.md`): 84
+pre-declared trials (4 feature sets: v1, + cross-asset, + structure / exhaustion, combined; x 7 sizing policies incl.
+risk-neutral tier / continuous; x 3 universes: momentum #1/#2/#7, #4, Book 1) on 2,621 events, 2022-2026 purged
+walk-forward + 15-split CPCV. **0 / 84** expectancy-change CIs strictly above 0; PBO 0.333 (momentum) / 0.533 (#4);
+best DSR 0.114 (gate 0.95). The best candidate (v2_cross risk-neutral tier, logistic) owed its extra return to
+1.026x realized risk, not expectancy per unit of risk (0.152 vs 0.149 R), with the same Alpha Direct payout time
+(149.4 vs 149.6 days).
+
+**Decision: historical ML research is closed.** Model 0 goes live untouched; `shadow_meta_v1` stays strictly
+log-only until >= 200 resolved live 2027 trades (with real broker spreads) accumulate, audited by
+`research/meta_label_report.py` against its frozen promotion gate.
+
 ## Broker / prop-firm hosting
 
 Keep FundingPips accounts **off cloud VPS / datacenter IPs and VPNs**. Run them from a residential
