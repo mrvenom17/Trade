@@ -13,6 +13,7 @@ Safety model
 import asyncio
 import contextlib
 import io
+import logging
 import math
 import os
 from datetime import UTC, date, datetime
@@ -426,6 +427,13 @@ def create_app(journal: str | None = None, trades_dir: Path = rb.TRADES, data_di
         pnl = cp.pnl_usd(f["side"], f["entry"], req.exit, f["lots"], f["contract_size"], f["symbol"])
         j.log(datetime.fromtimestamp(feed.now(), UTC), "copilot_close", ticket_id=req.ticket_id, exit=req.exit,
               pnl=pnl, note=req.note, source="operator (manual MT5 close)")
+        if not isinstance(feed, cp.ReplayFeed):                           # shadow log: live outcomes only, fail-open
+            try:
+                from msle import shadow_meta                                  # noqa: PLC0415
+                risk = abs(f["entry"] - f["stop"]) * f["lots"] * f["contract_size"] * cp.usd_per_quote(f["symbol"], f["stop"])
+                shadow_meta.attach_outcome(req.ticket_id, pnl / risk, pnl)
+            except Exception as e:                                          # noqa: BLE001
+                logging.getLogger("msle.copilot").warning("shadow outcome not logged for %s: %r", req.ticket_id, e)
         return {"ok": True, "pnl": pnl}
 
     # ---- data ---------------------------------------------------------------------------

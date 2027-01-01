@@ -1,0 +1,431 @@
+{
+ "version": "shadow_meta_v1",
+ "created_utc": "2027-01-01T16:34:54+00:00",
+ "git_commit": "283d2beaa4858cfe5e82da70231068dc4046aecd",
+ "git_dirty": true,
+ "sha256": "7a89620529e9458af286905a36d3edeb43660ffb3de775047f7f22ebf8208b42",
+ "features": [
+  "atr_percentile",
+  "volatility_ratio",
+  "trend_efficiency",
+  "range_position",
+  "stop_distance_atr",
+  "aligned_return_15",
+  "aligned_ema_dist_atr"
+ ],
+ "feature_def": "msle/shadow_meta.py features(): BID M1 bars closed by the signal bar open",
+ "groups": {
+  "momentum_trend": {
+   "strategies": [
+    "xau_ny_mom",
+    "nas100_open_mom",
+    "usdjpy_lon_trend_mom"
+   ],
+   "onehot": [
+    "xau_ny_mom",
+    "nas100_open_mom",
+    "usdjpy_lon_trend_mom"
+   ],
+   "n_events": 1666,
+   "thresholds": {
+    "logreg": {
+     "median": 0.5189709722533222,
+     "q25": 0.5009229293426428
+    },
+    "gbdt": {
+     "median": 0.519325693573377,
+     "q25": 0.4983003138592638
+    },
+    "huber": {
+     "median": -0.006809562690524143,
+     "q25": -0.08879778466962317
+    }
+   },
+   "picked": {
+    "C": 0.01,
+    "gbdt_depth": 2.0,
+    "gbdt_iter": 50.0,
+    "huber_alpha": 10.0
+   },
+   "low_sample": false
+  },
+  "mean_reversion": {
+   "strategies": [
+    "eurusd_fade_short"
+   ],
+   "onehot": [],
+   "n_events": 429,
+   "thresholds": {
+    "logreg": {
+     "median": 0.5232634788857701,
+     "q25": 0.5065506044550241
+    },
+    "gbdt": {
+     "median": 0.5222408554774592,
+     "q25": 0.5139724964361476
+    },
+    "huber": {
+     "median": 0.006580365912456346,
+     "q25": -0.08769974062070018
+    }
+   },
+   "picked": {
+    "C": 0.01,
+    "gbdt_depth": 2.0,
+    "gbdt_iter": 50.0,
+    "huber_alpha": 10.0
+   },
+   "low_sample": true
+  }
+ },
+ "calendar_flow": "gotobi_postfix_short: features logged, never scored",
+ "train_span": [
+  "2020-01-10",
+  "2026-12-28"
+ ],
+ "sklearn": "1.10.0",
+ "walk_forward": {
+  "policies": [
+   {
+    "universe": "momentum_trend #1 #2 #7",
+    "policy": "Model 0",
+    "trades": 1228,
+    "risk_units": 1228.0,
+    "net_R": 141.42380719784603,
+    "exp_R": 0.11516596677349025,
+    "sharpe": 1.8483663752732538,
+    "mdd_R": 13.936715587991557,
+    "d_exp_R": NaN,
+    "ci_lo": NaN,
+    "ci_hi": NaN
+   },
+   {
+    "universe": "momentum_trend #1 #2 #7",
+    "policy": "size logreg",
+    "trades": 1228,
+    "risk_units": 931.0,
+    "net_R": 100.0813337570283,
+    "exp_R": 0.10749874732226455,
+    "sharpe": 1.6341048465147932,
+    "mdd_R": 12.240352090518428,
+    "d_exp_R": -0.007667219451225685,
+    "ci_lo": -0.023328958105406243,
+    "ci_hi": 0.012580494221032773
+   },
+   {
+    "universe": "momentum_trend #1 #2 #7",
+    "policy": "filter logreg",
+    "trades": 938,
+    "risk_units": 938.0,
+    "net_R": 105.38672024177112,
+    "exp_R": 0.1123525802151078,
+    "sharpe": 1.5371958161381127,
+    "mdd_R": 13.16581565922247,
+    "d_exp_R": -0.0028133865583824524,
+    "ci_lo": -0.03221221782091824,
+    "ci_hi": 0.03419266348576414
+   },
+   {
+    "universe": "momentum_trend #1 #2 #7",
+    "policy": "size gbdt",
+    "trades": 1228,
+    "risk_units": 913.0,
+    "net_R": 101.63835417938854,
+    "exp_R": 0.11132349855354715,
+    "sharpe": 1.6910206347517018,
+    "mdd_R": 11.800894198997668,
+    "d_exp_R": -0.003842468219943093,
+    "ci_lo": -0.02072298141110362,
+    "ci_hi": 0.01694680158629296
+   },
+   {
+    "universe": "momentum_trend #1 #2 #7",
+    "policy": "filter gbdt",
+    "trades": 940,
+    "risk_units": 940.0,
+    "net_R": 69.73586552254665,
+    "exp_R": 0.0741870909814326,
+    "sharpe": 1.08762926178327,
+    "mdd_R": 16.350004371462667,
+    "d_exp_R": -0.04097887579205767,
+    "ci_lo": -0.07093968944597512,
+    "ci_hi": -0.009917138437581314
+   },
+   {
+    "universe": "momentum_trend #1 #2 #7",
+    "policy": "size huber",
+    "trades": 1228,
+    "risk_units": 912.5,
+    "net_R": 106.53173711116118,
+    "exp_R": 0.11674710916291636,
+    "sharpe": 1.8192384732553804,
+    "mdd_R": 11.19133922149863,
+    "d_exp_R": 0.001581142389426124,
+    "ci_lo": -0.016114301346138716,
+    "ci_hi": 0.020952035264853727
+   },
+   {
+    "universe": "momentum_trend #1 #2 #7",
+    "policy": "filter huber",
+    "trades": 888,
+    "risk_units": 888.0,
+    "net_R": 109.4529776049276,
+    "exp_R": 0.12325785766320675,
+    "sharpe": 1.731754204341021,
+    "mdd_R": 8.401273296938399,
+    "d_exp_R": 0.0080918908897165,
+    "ci_lo": -0.019451690311310846,
+    "ci_hi": 0.04361821076370032
+   },
+   {
+    "universe": "#4 alone (low sample)",
+    "policy": "Model 0",
+    "trades": 304,
+    "risk_units": 304.0,
+    "net_R": 54.414139325007696,
+    "exp_R": 0.17899387935857794,
+    "sharpe": 1.2656040304860785,
+    "mdd_R": 13.25180373883309,
+    "d_exp_R": NaN,
+    "ci_lo": NaN,
+    "ci_hi": NaN
+   },
+   {
+    "universe": "#4 alone (low sample)",
+    "policy": "size logreg",
+    "trades": 304,
+    "risk_units": 234.0,
+    "net_R": 40.49379427281981,
+    "exp_R": 0.17305040287529835,
+    "sharpe": 1.1501756968731829,
+    "mdd_R": 9.831776273003388,
+    "d_exp_R": -0.005943476483279586,
+    "ci_lo": -0.04826341158020505,
+    "ci_hi": 0.02965095551554252
+   },
+   {
+    "universe": "#4 alone (low sample)",
+    "policy": "filter logreg",
+    "trades": 236,
+    "risk_units": 236.0,
+    "net_R": 39.036247155312815,
+    "exp_R": 0.1654078269292916,
+    "sharpe": 1.044153565349194,
+    "mdd_R": 8.690513425151327,
+    "d_exp_R": -0.013586052429286344,
+    "ci_lo": -0.08324024807940324,
+    "ci_hi": 0.05204881600253289
+   },
+   {
+    "universe": "#4 alone (low sample)",
+    "policy": "size gbdt",
+    "trades": 304,
+    "risk_units": 251.5,
+    "net_R": 39.85017221920521,
+    "exp_R": 0.15844998894316187,
+    "sharpe": 1.0999844654044344,
+    "mdd_R": 10.718457000870625,
+    "d_exp_R": -0.020543890415416072,
+    "ci_lo": -0.05885615676662107,
+    "ci_hi": 0.012720538247236129
+   },
+   {
+    "universe": "#4 alone (low sample)",
+    "policy": "filter gbdt",
+    "trades": 245,
+    "risk_units": 245.0,
+    "net_R": 41.914069663863636,
+    "exp_R": 0.1710778353627087,
+    "sharpe": 1.100801210913,
+    "mdd_R": 11.670739624354589,
+    "d_exp_R": -0.007916043995869232,
+    "ci_lo": -0.05989616482888431,
+    "ci_hi": 0.04254649388591452
+   },
+   {
+    "universe": "#4 alone (low sample)",
+    "policy": "size huber",
+    "trades": 304,
+    "risk_units": 223.0,
+    "net_R": 44.547051231979225,
+    "exp_R": 0.19976256157838218,
+    "sharpe": 1.274767419715159,
+    "mdd_R": 10.48433002164376,
+    "d_exp_R": 0.02076868221980424,
+    "ci_lo": -0.018984666582028697,
+    "ci_hi": 0.0643969190810599
+   },
+   {
+    "universe": "#4 alone (low sample)",
+    "policy": "filter huber",
+    "trades": 230,
+    "risk_units": 230.0,
+    "net_R": 44.86755873900009,
+    "exp_R": 0.19507634234347865,
+    "sharpe": 1.1899463140833269,
+    "mdd_R": 8.730996818066043,
+    "d_exp_R": 0.01608246298490071,
+    "ci_lo": -0.06368279590592879,
+    "ci_hi": 0.08273577553582809
+   },
+   {
+    "universe": "Book 1 (#2 #7 #4 + Gotobi 1x)",
+    "policy": "Model 0",
+    "trades": 1374,
+    "risk_units": 1374.0,
+    "net_R": 204.79471005485973,
+    "exp_R": 0.1490500073179474,
+    "sharpe": 2.651335578708139,
+    "mdd_R": 9.199534629815304,
+    "d_exp_R": NaN,
+    "ci_lo": NaN,
+    "ci_hi": NaN
+   },
+   {
+    "universe": "Book 1 (#2 #7 #4 + Gotobi 1x)",
+    "policy": "size logreg",
+    "trades": 1374,
+    "risk_units": 1191.5,
+    "net_R": 177.6412395599849,
+    "exp_R": 0.14909042346620638,
+    "sharpe": 2.6040800819990553,
+    "mdd_R": 9.199534629815332,
+    "d_exp_R": 4.041614825897599e-05,
+    "ci_lo": -0.010758621030787022,
+    "ci_hi": 0.012004292208165826
+   },
+   {
+    "universe": "Book 1 (#2 #7 #4 + Gotobi 1x)",
+    "policy": "filter logreg",
+    "trades": 1215,
+    "risk_units": 1215.0,
+    "net_R": 171.70917925160302,
+    "exp_R": 0.1413244273675745,
+    "sharpe": 2.361415904000564,
+    "mdd_R": 9.199534629815304,
+    "d_exp_R": -0.007725579950372846,
+    "ci_lo": -0.027765008009879976,
+    "ci_hi": 0.012732721486774732
+   },
+   {
+    "universe": "Book 1 (#2 #7 #4 + Gotobi 1x)",
+    "policy": "size gbdt",
+    "trades": 1374,
+    "risk_units": 1163.5,
+    "net_R": 172.6254545550255,
+    "exp_R": 0.148367386811367,
+    "sharpe": 2.5899437258038813,
+    "mdd_R": 8.714431412401751,
+    "d_exp_R": -0.0006826205065803836,
+    "ci_lo": -0.012649122088694967,
+    "ci_hi": 0.012541946262649392
+   },
+   {
+    "universe": "Book 1 (#2 #7 #4 + Gotobi 1x)",
+    "policy": "filter gbdt",
+    "trades": 1200,
+    "risk_units": 1200.0,
+    "net_R": 149.66327389690036,
+    "exp_R": 0.12471939491408364,
+    "sharpe": 2.105139006034624,
+    "mdd_R": 10.303409741017816,
+    "d_exp_R": -0.024330612403863736,
+    "ci_lo": -0.04403940773320931,
+    "ci_hi": -0.006031822355920489
+   },
+   {
+    "universe": "Book 1 (#2 #7 #4 + Gotobi 1x)",
+    "policy": "size huber",
+    "trades": 1374,
+    "risk_units": 1178.0,
+    "net_R": 183.55532004769168,
+    "exp_R": 0.15581945674676714,
+    "sharpe": 2.736819157961632,
+    "mdd_R": 6.7316676164824685,
+    "d_exp_R": 0.006769449428819768,
+    "ci_lo": -0.006780458954744809,
+    "ci_hi": 0.020971560179792504
+   },
+   {
+    "universe": "Book 1 (#2 #7 #4 + Gotobi 1x)",
+    "policy": "filter huber",
+    "trades": 1184,
+    "risk_units": 1184.0,
+    "net_R": 179.85861179732171,
+    "exp_R": 0.1519076113153055,
+    "sharpe": 2.541685712218353,
+    "mdd_R": 7.581979301838658,
+    "d_exp_R": 0.002857603997358127,
+    "ci_lo": -0.020606517917057195,
+    "ci_hi": 0.027488115417205018
+   }
+  ],
+  "calibration": [
+   {
+    "universe": "momentum_trend",
+    "head": "base rate (train)",
+    "brier": 0.24939301040666856,
+    "log_loss": 0.6919328708919649,
+    "mean_p": 0.5097577197050188,
+    "win": 0.5423452768729642
+   },
+   {
+    "universe": "momentum_trend",
+    "head": "logreg",
+    "brier": 0.2592929598902975,
+    "log_loss": 0.7125005437259929,
+    "mean_p": 0.5258847584109794,
+    "win": 0.5423452768729642
+   },
+   {
+    "universe": "momentum_trend",
+    "head": "gbdt",
+    "brier": 0.2609563952317236,
+    "log_loss": 0.7164789118876467,
+    "mean_p": 0.523115877333171,
+    "win": 0.5423452768729642
+   },
+   {
+    "universe": "momentum_trend",
+    "head": "huber corr(E[R], R)",
+    "brier": NaN,
+    "log_loss": NaN,
+    "mean_p": 0.013997825416121358,
+    "win": NaN
+   },
+   {
+    "universe": "#4",
+    "head": "base rate (train)",
+    "brier": 0.2536211461797923,
+    "log_loss": 0.7004018025192501,
+    "mean_p": 0.5069306638413164,
+    "win": 0.5328947368421053
+   },
+   {
+    "universe": "#4",
+    "head": "logreg",
+    "brier": 0.25558071957130607,
+    "log_loss": 0.7054754511926259,
+    "mean_p": 0.5701775868088103,
+    "win": 0.5328947368421053
+   },
+   {
+    "universe": "#4",
+    "head": "gbdt",
+    "brier": 0.25482904093949554,
+    "log_loss": 0.7070056009982635,
+    "mean_p": 0.565883864144017,
+    "win": 0.5328947368421053
+   },
+   {
+    "universe": "#4",
+    "head": "huber corr(E[R], R)",
+    "brier": NaN,
+    "log_loss": NaN,
+    "mean_p": -0.04859494267139364,
+    "win": NaN
+   }
+  ]
+ },
+ "use": "log-only: never changes lots, stops, gates or approval (Co-Pilot fail-open hook)"
+}

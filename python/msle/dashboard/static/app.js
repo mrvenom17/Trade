@@ -856,7 +856,11 @@ function ticketCard(t) {
   } else if (exit) {
     act.append(h("span", { class: "muted small" }, "Close the open position in MT5, then log the close under Logged positions."));
   }
-  return h("div", { class: `ticket ${t.status} ${t.approved ? "approved" : "blocked"}` }, head, grid, checks, act);
+  const sh = t.shadow, pct = (x) => isNum(x) ? `${Math.round(x * 100)}%` : "—";
+  const badge = sh ? h("div", { class: "muted small", title: "Shadow meta-labeler: logged for research only; never changes lots, stops, checks or approval" },
+    isNum(sh.p_win_logreg) ? `Shadow ML [log-only]: p_win=${pct(sh.p_win_logreg)} (gbdt ${pct(sh.p_win_gbdt)}) · E[R]=${sh.expected_r >= 0 ? "+" : ""}${Number(sh.expected_r).toFixed(2)}`
+      : `Shadow ML [log-only]: ${sh.note || "not scored"}`) : null;
+  return h("div", { class: `ticket ${t.status} ${t.approved ? "approved" : "blocked"}` }, head, grid, checks, ...(badge ? [badge] : []), act);
 }
 async function cpPost(path, body, ok) {
   try { const r = await api(path, { method: "POST", body }); toast(`${ok}${isNum(r.pnl) ? ` · P&L ${usd(r.pnl)}` : ""}`, "ok"); loadCopilot(); }

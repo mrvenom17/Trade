@@ -10,6 +10,7 @@ Ledger: without a readable MT5 account the balance is the profile balance + the 
 (journal events copilot_fill / copilot_close). Day = daily_reset_utc to daily_reset_utc.
 """
 import json
+import logging
 import re
 from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
@@ -21,6 +22,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from .config import CONFIG_DIR
 from .features import NY
 from .strategies import atr_rules
+
+log = logging.getLogger("msle.copilot")
 
 SEAL = datetime(2025, 1, 1, tzinfo=UTC)
 HHMM = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
@@ -396,6 +399,19 @@ class MT5Feed:
 
 
 # ---- one pass ----------------------------------------------------------------------------------------------
+def shadow(t: dict, p: StrategyParams, b: dict, quote: dict | None, write: bool) -> dict | None:
+    """Shadow meta-labeler badge (log-only). Fail-open: any error is logged and ignored; it gets a copy of the
+    ticket and its result goes only under t["shadow"], so Model 0's lots, stops, checks and approval never change."""
+    if t.get("action") != "enter":
+        return None
+    try:
+        from . import shadow_meta                                           # noqa: PLC0415
+        return shadow_meta.observe(dict(t), b, quote, p.point, write)
+    except Exception as e:                                                  # noqa: BLE001
+        log.warning("shadow meta-labeler skipped for %s: %r", t.get("id"), e)
+        return None
+
+
 def snapshot(profile: AccountProfile, strats: StrategiesFile, feed, events: list[dict], news) -> dict:
     """Account view + this moment's tickets (one per enabled strategy with a signal due)."""
     now = feed.now()
@@ -415,7 +431,9 @@ def snapshot(profile: AccountProfile, strats: StrategiesFile, feed, events: list
             errors.append(f"{k}: {e}")
             continue
         if sig:
-            tickets.append(ticket(sig, p, profile, acct, quotes.get(p.symbol), nb, events, now))
+            t = ticket(sig, p, profile, acct, quotes.get(p.symbol), nb, events, now)
+            t["shadow"] = shadow(t, p, b, quotes.get(p.symbol), write=isinstance(feed, MT5Feed))
+            tickets.append(t)
     if acct["profit_cap_hit"] and acct["open_positions"]:
         errors.append(f"daily profit cap ${profile.daily_profit_cap_usd:.2f} reached (today ${acct['day_pnl']:+.2f}): "
                       "close every open position now; no new entries until the daily reset")
