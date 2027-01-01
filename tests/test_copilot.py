@@ -86,9 +86,9 @@ def test_ticket_checks_size_news_spread_and_per_asset_cap():
     bad = {c["name"] for c in cp.ticket(sig(), p, P, a, {"bid": 2000, "ask": 2001}, "news blackout: NFP", [], T)["checks"]
            if not c["ok"]}
     assert {"spread", "news ±5 min"} <= bad
-    held = [ev("copilot_fill", T - 120, ticket_id="x", symbol="XAUUSD", side=1, lots=0.01, entry=2000, stop=1987,
+    held = [ev("copilot_fill", T - 120, ticket_id="x", symbol=p.symbol, side=1, lots=0.01, entry=2000, stop=1987,
                contract_size=100)]
-    t2 = cp.ticket(sig(), p, P, cp.account(P, held, {"XAUUSD": q}, T), q, None, held, T)
+    t2 = cp.ticket(sig(), p, P, cp.account(P, held, {p.symbol: q}, T), q, None, held, T)
     assert not t2["approved"]                                              # $13 open + $13 new > $25 per asset
     assert {c["name"] for c in t2["checks"] if not c["ok"]} >= {"per-asset $25", "10-min same asset + side"}
     late = cp.ticket(sig(), p, P, a, q, None, [], T + 1000)

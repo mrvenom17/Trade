@@ -329,7 +329,8 @@ class ReplayFeed:
         if symbol in self._bars:
             return self._bars[symbol]
         import polars as pl                                                    # noqa: PLC0415
-        sym = self.ALIAS.get(symbol.upper(), symbol.upper().split(".")[0])     # USDJPY.pro -> USDJPY
+        base = symbol.upper().split(".")[0]                                  # USDJPY.pro -> USDJPY
+        sym = self.ALIAS.get(base, base)                                     # NAS100.pro -> USATECHIDXUSD
         y0, y1 = datetime.fromtimestamp(self.t - days * 86400, UTC).year, datetime.fromtimestamp(self.t, UTC).year
         paths = [self.dir / f"{sym.lower()}_m1_{y}.parquet" for y in range(y0, y1 + 1)]
         if not all(p.exists() for p in paths):

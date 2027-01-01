@@ -2,7 +2,7 @@
   "strategies": {
     "xau_ny_mom": {
       "enabled": false,
-      "symbol": "XAUUSD",
+      "symbol": "XAUUSD.pro",
       "contract_size": 100.0,
       "point": 0.01,
       "min_lot": 0.01,
@@ -22,7 +22,7 @@
     },
     "eurusd_fade_short": {
       "enabled": true,
-      "symbol": "EURUSD",
+      "symbol": "EURUSD.pro",
       "contract_size": 100000.0,
       "point": 1e-05,
       "min_lot": 0.01,
@@ -42,7 +42,7 @@
     },
     "noise_area": {
       "enabled": false,
-      "symbol": "US100",
+      "symbol": "NAS100.pro",
       "contract_size": 1.0,
       "point": 0.01,
       "min_lot": 0.01,
@@ -62,7 +62,7 @@
     },
     "nas100_open_mom": {
       "enabled": true,
-      "symbol": "US100",
+      "symbol": "NAS100.pro",
       "contract_size": 1.0,
       "point": 0.01,
       "min_lot": 0.01,
