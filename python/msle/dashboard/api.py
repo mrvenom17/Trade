@@ -12,10 +12,14 @@ Safety model
 """
 import asyncio
 import contextlib
+import importlib.util
 import io
+import json
 import logging
 import math
 import os
+import subprocess
+import sys
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Annotated, Literal
@@ -42,6 +46,18 @@ STATIC = Path(__file__).resolve().parent / "static"
 NY, IST = ZoneInfo("America/New_York"), ZoneInfo("Asia/Kolkata")
 FP_DAILY_PCT, FP_STATIC_PCT = 4.0, 12.0          # FundingPips limits shown next to the gatekeeper's own floors
 HOSTS = ("127.0.0.1", "localhost")
+ROOT = Path(__file__).resolve().parents[3]
+MT5_FILES = (Path.home() / "Library" / "Application Support" / "net.metaquotes.wine.metatrader5" / "drive_c" / "Program Files"
+             / "MetaTrader 5" / "MQL5" / "Files")                          # MT5 for macOS (Wine); else $MSLE_MT5_FILES
+JPY7, JPY7_STOP_R = "usdjpy_lon_trend_mom", -8.0                           # README: switch #7 off at -8R live
+SHADOW_GOAL, LIVE_FROM = 200, datetime(2027, 1, 1, tzinfo=UTC)
+WRITER_STALE_S, TICK_STALE_S = 30, 180
+
+
+def market_closed(t: datetime) -> bool:
+    """FX / index weekend: Fri 17:00 ET to Sun 17:00 ET."""
+    e = t.astimezone(NY)
+    return e.weekday() == 5 or (e.weekday() == 4 and e.hour >= 17) or (e.weekday() == 6 and e.hour < 17)
 
 
 def jsafe(o):
@@ -116,13 +132,25 @@ class FillReq(Model):
     lots: Annotated[float, Field(gt=0, le=100)]
     entry: Annotated[float, Field(gt=0)]
     stop: Annotated[float, Field(gt=0)] | None = None
+    spread_pts: Annotated[float, Field(ge=0, le=100_000)] | None = None        # live spread seen in MT5 at the fill
     note: Annotated[str, Field(max_length=200)] = ""
 
 
 class CloseReq(Model):
     ticket_id: Annotated[str, Field(min_length=3, max_length=120)]
     exit: Annotated[float, Field(gt=0)]
+    pnl_usd: Annotated[float, Field(ge=-1e6, le=1e6)] | None = None            # MT5's realized P&L (commission incl.)
     note: Annotated[str, Field(max_length=200)] = ""
+
+
+class SkipReq(Model):
+    ticket_id: Annotated[str, Field(min_length=3, max_length=120)]
+    reason: Annotated[str, Field(max_length=200)] = "skipped / missed"
+
+
+class NotifyReq(Model):
+    title: Annotated[str, Field(min_length=1, max_length=120)]
+    body: Annotated[str, Field(max_length=300)] = ""
 
 
 class ConfigReq(Model):
@@ -132,7 +160,10 @@ class ConfigReq(Model):
 
 def create_app(journal: str | None = None, trades_dir: Path = rb.TRADES, data_dir: Path = rb.DATA,
                config_dir: Path = CONFIG_DIR, cfg: ConfigManager | None = None, wall=None,
-               allowed_hosts=HOSTS, port: int = 8000, news_autosync: bool = False) -> FastAPI:
+               allowed_hosts=HOSTS, port: int = 8000, news_autosync: bool = False, feed: str = "replay",
+               mt5_files: Path | None = None) -> FastAPI:
+    """feed: replay (default, tests) | auto (python -m msle.dashboard: MetaTrader5 package on Windows, else the MQL5
+    export files if present, else replay) | mt5 | file."""
     import time                                                               # noqa: PLC0415
     wall = wall or time.time
     jpath = journal or os.environ.get("MSLE_JOURNAL") or str(config_dir.parent / "data" / "msle.sqlite")
@@ -274,6 +305,18 @@ def create_app(journal: str | None = None, trades_dir: Path = rb.TRADES, data_di
     def put_config(name: str, req: ConfigReq):
         return guarded(cfg.write, name, req.doc, req.reason)
 
+    @app.put("/api/config/{name}/apply")
+    def put_config_apply(name: str, req: ConfigReq):
+        """Command Center save: validated atomic write, then the news files are re-merged into news_blackout.json
+        without a network request. The co-pilot reads every config file on each pass (hot reload)."""
+        r = guarded(cfg.write, name, req.doc, req.reason or "Command Center")
+        if name in ("news_sync", "news_manual"):
+            try:
+                r["remerged"] = news_sync.remerge(news_paths)
+            except Exception as e:                                          # noqa: BLE001
+                r["remerge_error"] = f"{type(e).__name__}: {e}"
+        return r
+
     @app.get("/api/config_audit")
     def config_audit():
         return cfg.audit_log()
@@ -367,13 +410,97 @@ def create_app(journal: str | None = None, trades_dir: Path = rb.TRADES, data_di
     pilot = {"replay": datetime(2024, 12, 23, 7, 0, tzinfo=UTC)}           # replay clock (<= 2024: 2025+ sealed)
     replay_journal = str(Path(jpath).with_name("copilot_replay.sqlite"))
 
+    files = Path(mt5_files or os.environ.get("MSLE_MT5_FILES") or MT5_FILES)
+    feed_mode = os.environ.get("MSLE_COPILOT_FEED") or feed
+
+    def resolve() -> str:
+        if feed_mode != "auto":
+            return feed_mode
+        if sys.platform == "win32" and importlib.util.find_spec("MetaTrader5"):
+            return "mt5"
+        return "file" if (files / "msle_quotes.csv").exists() else "replay"
+
     def pilot_feed():
-        if os.environ.get("MSLE_COPILOT_FEED") == "mt5":                    # Windows + a logged-in terminal
+        mode = resolve()
+        if mode == "mt5":                                                   # Windows + a logged-in terminal
             import MetaTrader5 as mt5                                       # noqa: PLC0415
             if not mt5.initialize():
                 raise HTTPException(503, f"MT5 not reachable: {mt5.last_error()}")
             return cp.MT5Feed(mt5), J()
+        if mode == "file":                                                  # macOS: MQL5/MSLE_Export.mq5 indicator
+            return cp.FileFeed(files, wall), J()
         return cp.ReplayFeed(data_dir, pilot["replay"]), Journal(replay_journal)
+
+    def feed_status(f) -> dict:
+        now = datetime.fromtimestamp(wall(), UTC)
+        if isinstance(f, cp.ReplayFeed):
+            why = (f"no live source: MT5 export not found in {files}" if feed_mode == "auto"
+                   else "replay selected (MSLE_COPILOT_FEED / create_app feed)")
+            return {"mode": "REPLAY", "source": "replay", "last_bar_utc": pilot["replay"].isoformat(), "stale": False,
+                    "level": "warn", "detail": f"{why}; replay clock {pilot['replay']:%Y-%m-%d %H:%M} UTC"}
+        if isinstance(f, cp.FileFeed):
+            st = f.status()
+            out = {"mode": "LIVE", "source": "mql5-file", "folder": str(files), **st,
+                   "last_bar_utc": datetime.fromtimestamp(st["last_tick_utc"], UTC).isoformat() if st["last_tick_utc"] else None}
+            if st["writer_age_s"] is None or st["writer_age_s"] > WRITER_STALE_S:
+                return out | {"stale": True, "level": "bad", "detail": "MT5 export stopped writing: is MT5 open with "
+                              "MSLE_Export on a chart?"}
+            if st["tick_age_s"] is None or st["tick_age_s"] > TICK_STALE_S:
+                closed = market_closed(now)
+                return out | {"stale": not closed, "level": "warn" if closed else "bad",
+                              "detail": "market closed (weekend)" if closed else "no new ticks: check the MT5 connection"}
+            return out | {"stale": False, "level": "good", "detail": f"MT5 export · {len(st['symbols'])} symbols"}
+        return {"mode": "LIVE", "source": "mt5", "last_bar_utc": now.isoformat(), "stale": False, "level": "good",
+                "detail": "MetaTrader5 package (read-only)"}
+
+    def state_path(feed) -> Path:
+        return Path(jpath).with_name("copilot_replay_state.json" if isinstance(feed, cp.ReplayFeed) else "live_state.json")
+
+    def mirror(feed, j: Journal):
+        """data/live_state.json: an atomic, human-readable copy of the co-pilot ledger after every fill / close / skip.
+        The journal stays the source of truth (it is what a restart reads)."""
+        profile = cp.load_profile(config_dir / "account_profile.json")
+        ev = [e for e in j.events() if e["kind"].startswith("copilot_")]
+        now = feed.now()
+        acct = cp.account(profile, ev, {}, now, feed.account())
+        win = profile.asset_reopen_cooldown_min * 60
+        cool = [{"symbol": e["symbol"], "side": e["side"], "until_utc": datetime.fromtimestamp(
+                 datetime.fromisoformat(e["ts"]).timestamp() + win, UTC).isoformat()}
+                for e in ev if e["kind"] == "copilot_fill" and now - datetime.fromisoformat(e["ts"]).timestamp() <= win]
+        news_sync.write_json_atomic(state_path(feed), jsafe({
+            "updated_utc": datetime.fromtimestamp(now, UTC).isoformat(), "feed": "replay" if isinstance(feed, cp.ReplayFeed) else "live",
+            "journal": replay_journal if isinstance(feed, cp.ReplayFeed) else jpath, "open_positions": list(cp.ledger(ev)[0].values()), "today_closed_pnl": acct["today_profit"],
+            "day_pnl": acct["day_pnl"], "balance": acct["balance"], "daily_floor": acct["daily_floor"],
+            "profit_cap_hit": acct["profit_cap_hit"], "cooldowns": cool,
+            "skipped": [e["ticket_id"] for e in ev if e["kind"] == "copilot_skip"]}))
+
+    def trade_r(f: dict, pnl: float) -> float | None:
+        risk = abs(f["entry"] - f["stop"]) * f["lots"] * f["contract_size"] * cp.usd_per_quote(f["symbol"], f["stop"]) \
+            if f.get("stop") else 0
+        return pnl / risk if risk else None
+
+    def watch() -> dict:
+        """#7 live cumulative R (README: switch it off at -8R) and the shadow log's resolved 2027 trades (gate P1)."""
+        ev = J().events()
+        fills = {e["ticket_id"]: e for e in ev if e["kind"] == "copilot_fill"}
+        r7 = [e.get("r") if e.get("r") is not None else trade_r(fills[e["ticket_id"]], e["pnl"])
+              for e in ev if e["kind"] == "copilot_close" and fills.get(e["ticket_id"], {}).get("strategy") == JPY7]
+        r7 = [x for x in r7 if x is not None]
+        try:
+            on = cp.load_strategies(config_dir / "strategies.json").strategies[JPY7].enabled
+        except Exception:                                                   # noqa: BLE001
+            on = None
+        log_p = Path(os.environ.get("MSLE_SHADOW_LOG") or ROOT / "data" / "shadow_meta_log.jsonl")
+        recs = []
+        with contextlib.suppress(FileNotFoundError, ValueError):
+            recs = [json.loads(x) for x in log_p.read_text().splitlines() if x.strip()]
+        pre = {r["ticket_id"]: r for r in recs if r.get("kind") == "pre_trade" and r.get("t_signal", 0) >= LIVE_FROM.timestamp()}
+        done = {r["ticket_id"] for r in recs if r.get("kind") == "outcome"} & set(pre)
+        scored = [k for k in done if pre[k].get("archetype") != "calendar_flow"]
+        return {"jpy7": {"trades": len(r7), "cum_r": float(sum(r7)), "threshold_r": JPY7_STOP_R,
+                         "breached": sum(r7) <= JPY7_STOP_R, "enabled": on},
+                "shadow": {"resolved": len(scored), "goal": SHADOW_GOAL, "gotobi_resolved": len(done) - len(scored),
+                           "logged": len(pre), "log": str(log_p), "mode": "log_only"}}
 
     def pilot_state():
         feed, j = pilot_feed()
@@ -392,8 +519,11 @@ def create_app(journal: str | None = None, trades_dir: Path = rb.TRADES, data_di
         for t in snap["tickets"]:
             if t["id"] not in seen:
                 j.log(datetime.fromtimestamp(feed.now(), UTC), "copilot_ticket", ticket_id=t["id"], ticket=t)
-        snap["feed"] = "replay" if isinstance(feed, cp.ReplayFeed) else "mt5"
+        snap["feed"] = "replay" if isinstance(feed, cp.ReplayFeed) else "mt5" if isinstance(feed, cp.MT5Feed) else "file"
         snap["replay_utc"] = pilot["replay"].isoformat() if snap["feed"] == "replay" else None
+        snap["feed_status"] = feed_status(feed)
+        snap["watch"] = watch()
+        snap["platform"] = sys.platform
         return snap, feed, j, ev
 
     @app.get("/api/news/sync")
@@ -411,6 +541,35 @@ def create_app(journal: str | None = None, trades_dir: Path = rb.TRADES, data_di
         return jsafe({k: v for k, v in r.items() if k != "red_folder"} | {"message": (
             f"FF week {r['week']}: {r['ff_events']} red-folder events (+ manual = {r['events']}), "
             f"valid through {r['valid_through']}")})
+
+    @app.get("/api/news")
+    def news_detail():
+        """Everything the News Engine panel shows: sync status, settings, manual events and the merged calendar."""
+        doc = guarded(cfg.read, "news_blackout")
+        return jsafe({"status": news_sync.status(news_paths), "settings": news_sync.settings(news_paths),
+                      "manual": cfg.read("news_manual") if news_paths["manual"].exists() else {"events": []},
+                      "calendar": doc})
+
+    @app.post("/api/notify")
+    def notify(req: NotifyReq):
+        """macOS Notification Center banner (the browser also chimes). Arguments go to AppleScript as argv, never code."""
+        if sys.platform != "darwin":
+            return {"ok": False, "detail": f"native notifications need macOS (this is {sys.platform})"}
+        r = subprocess.run(["osascript", "-e", "on run argv", "-e",
+                            'display notification (item 2 of argv) with title (item 1 of argv) sound name "Glass"',
+                            "-e", "end run", req.title, req.body], capture_output=True, text=True, timeout=10)
+        return {"ok": r.returncode == 0, "detail": r.stderr.strip()}
+
+    @app.post("/api/shadow/report")
+    def shadow_report():
+        log_p = os.environ.get("MSLE_SHADOW_LOG") or str(ROOT / "data" / "shadow_meta_log.jsonl")
+
+        def run():
+            r = subprocess.run([sys.executable, str(ROOT / "research" / "meta_label_report.py"), "--log", log_p],
+                               capture_output=True, text=True, timeout=600, cwd=ROOT,
+                               env={**os.environ, "PYTHONPATH": f"{ROOT / 'python'}{os.pathsep}{ROOT / 'research'}"})
+            return {"rc": r.returncode, "output": (r.stdout + r.stderr)[-20_000:]}
+        return {"job": jobs.submit("shadow_report", run)}
 
     @app.get("/api/copilot")
     def copilot():
@@ -440,10 +599,26 @@ def create_app(journal: str | None = None, trades_dir: Path = rb.TRADES, data_di
             raise HTTPException(409, "already logged as executed")
         if t["action"] == "exit":
             raise HTTPException(422, "an exit ticket: log the close on the open position instead")
+        if any(e["kind"] == "copilot_skip" and e["ticket_id"] == req.ticket_id for e in ev):
+            raise HTTPException(409, "this ticket was skipped")
         j.log(datetime.fromtimestamp(feed.now(), UTC), "copilot_fill", ticket_id=req.ticket_id, strategy=t["strategy"],
               symbol=t["symbol"], side=t["side"], lots=req.lots, entry=req.entry,
               stop=req.stop if req.stop is not None else t["stop"], contract_size=t["contract_size"],
-              ticket_entry=t["entry"], ticket_lots=t["lots"], note=req.note, source="operator (manual MT5 fill)")
+              ticket_entry=t["entry"], ticket_lots=t["lots"], spread_pts=req.spread_pts, exit_utc=t.get("exit_utc"),
+              note=req.note, source="operator (manual MT5 fill)")
+        mirror(feed, j)
+        return {"ok": True}
+
+    @app.post("/api/copilot/skip")
+    def copilot_skip(req: SkipReq):
+        """Skip / missed: the ticket leaves the queue; nothing enters the ledger (no P&L, no cooldown)."""
+        _, feed, j, ev = pilot_state()
+        if find_ticket(j.events("copilot_ticket"), req.ticket_id) is None:
+            raise HTTPException(404, "no such ticket")
+        if any(e["kind"] in ("copilot_fill", "copilot_skip") and e["ticket_id"] == req.ticket_id for e in ev):
+            raise HTTPException(409, "already logged as executed or skipped")
+        j.log(datetime.fromtimestamp(feed.now(), UTC), "copilot_skip", ticket_id=req.ticket_id, reason=req.reason)
+        mirror(feed, j)
         return {"ok": True}
 
     @app.post("/api/copilot/close")
@@ -452,17 +627,19 @@ def create_app(journal: str | None = None, trades_dir: Path = rb.TRADES, data_di
         f = cp.ledger(ev)[0].get(req.ticket_id)
         if f is None:
             raise HTTPException(404, "no open logged fill with that ticket id")
-        pnl = cp.pnl_usd(f["side"], f["entry"], req.exit, f["lots"], f["contract_size"], f["symbol"])
+        calc = cp.pnl_usd(f["side"], f["entry"], req.exit, f["lots"], f["contract_size"], f["symbol"])
+        pnl = req.pnl_usd if req.pnl_usd is not None else calc
+        r = trade_r(f, pnl)
         j.log(datetime.fromtimestamp(feed.now(), UTC), "copilot_close", ticket_id=req.ticket_id, exit=req.exit,
-              pnl=pnl, note=req.note, source="operator (manual MT5 close)")
-        if not isinstance(feed, cp.ReplayFeed):                           # shadow log: live outcomes only, fail-open
+              pnl=pnl, pnl_calc=calc, r=r, note=req.note, source="operator (manual MT5 close)")
+        mirror(feed, j)
+        if not isinstance(feed, cp.ReplayFeed) and r is not None:        # shadow log: live outcomes only, fail-open
             try:
                 from msle import shadow_meta                                  # noqa: PLC0415
-                risk = abs(f["entry"] - f["stop"]) * f["lots"] * f["contract_size"] * cp.usd_per_quote(f["symbol"], f["stop"])
-                shadow_meta.attach_outcome(req.ticket_id, pnl / risk, pnl)
+                shadow_meta.attach_outcome(req.ticket_id, r, pnl)
             except Exception as e:                                          # noqa: BLE001
                 logging.getLogger("msle.copilot").warning("shadow outcome not logged for %s: %r", req.ticket_id, e)
-        return {"ok": True, "pnl": pnl}
+        return {"ok": True, "pnl": pnl, "r": r}
 
     # ---- data ---------------------------------------------------------------------------
     @app.get("/api/ingest")

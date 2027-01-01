@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Template: scripts/run_mac_dashboard.sh install fills __REPO__ / __PORT__ and loads it. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.msle.dashboard</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/bin/caffeinate</string><string>-i</string><string>-s</string>
+    <string>__REPO__/.venv/bin/python</string><string>-m</string><string>msle.dashboard</string>
+    <string>--port</string><string>__PORT__</string>
+  </array>
+  <key>WorkingDirectory</key><string>__REPO__</string>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>30</integer>
+  <key>StandardOutPath</key><string>__REPO__/data/dashboard.log</string>
+  <key>StandardErrorPath</key><string>__REPO__/data/dashboard.log</string>
+</dict>
+</plist>

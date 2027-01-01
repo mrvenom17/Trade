@@ -16,7 +16,8 @@
 <header>
   <div class="brand"><span class="logo"></span>MSLE <span>Mission Control</span></div>
   <nav id="nav">
-    <button data-tab="lab" class="active">Research Lab</button>
+    <button data-tab="cc" class="active">Command Center</button>
+    <button data-tab="lab">Research Lab</button>
     <button data-tab="mc">Monte Carlo &amp; Risk</button>
     <button data-tab="live">Live Engine</button>
     <button data-tab="data">Data &amp; Downloads</button>
@@ -26,14 +27,101 @@
     <span class="clock"><small>ET</small><span id="clock-et" class="mono">--:--:--</span></span>
     <span class="clock"><small>IST</small><span id="clock-ist" class="mono">--:--:--</span></span>
     <span id="session-pill" class="pill session">—</span>
+    <span id="feed-pill" class="pill status" title="Co-Pilot market data source"><i class="dot"></i><b>FEED …</b></span>
     <span id="engine-pill" class="pill status STOPPED"><i class="dot"></i><b>…</b></span>
   </div>
 </header>
 <div id="toast"></div>
+<dialog id="dlg" aria-labelledby="dlg-title"><form method="dialog" id="dlg-form">
+  <h2 id="dlg-title"></h2><div id="dlg-body" class="form"></div>
+  <div class="row dlg-act"><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="primary" id="dlg-ok">Confirm</button></div>
+</form></dialog>
 
 <main>
+<!-- 0 COMMAND CENTER ------------------------------------------------------------------------------>
+<section id="tab-cc" class="tab active">
+  <div id="flatten" class="flatten" hidden role="alert"></div>
+  <div class="card copilot">
+    <div class="cp-head">
+      <h2>Co-Pilot <small id="cp-profile">manual execution</small></h2>
+      <span class="pill alert-only" title="execution_mode copilot_alert_only: the backend never sends an order to this account">ALERT-ONLY · you place every order in MT5</span>
+      <span id="cp-feed" class="pill"></span>
+      <span class="cp-replay" id="cp-replay">
+        <input type="datetime-local" id="cp-time" step="60" max="2024-12-31T23:59" title="replay time, UTC (2025+ is sealed)">
+        <button id="cp-go">Replay at (UTC)</button><button id="cp-reset" title="clear the fills logged in replay">Reset replay ledger</button>
+      </span>
+      <span class="cp-alert-btns"><button id="cp-alerts" class="cp-alerts">Enable sound</button>
+        <button id="cp-native" class="cp-alerts" title="macOS Notification Center via osascript (also fires when the browser is in the background)">macOS notifications: off</button></span>
+    </div>
+    <div id="cp-error"></div>
+    <div id="cp-stats" class="kpis"></div>
+    <div class="cp-grid">
+      <div>
+        <h3>Per-asset open risk <small id="cp-cap"></small></h3>
+        <div id="cp-assets"></div>
+        <h3>Open positions <small>your manual MT5 fills · journal + data/live_state.json</small></h3>
+        <div id="cp-open" class="table-x"></div>
+      </div>
+      <div>
+        <h3>Trade tickets <small id="cp-now"></small></h3>
+        <div id="cp-tickets"></div>
+      </div>
+    </div>
+  </div>
+  <div class="grid three cc">
+    <div class="stack">
+      <div class="card" id="acct-card">
+        <h2>Account &amp; risk profile <small>config/account_profile.json</small><span class="dirty" hidden>Unsaved changes</span></h2>
+        <div class="master" id="master"><input type="checkbox" class="switch" id="pause-switch" aria-label="pause new tickets">
+          <div><b id="pause-label">New tickets allowed</b><small class="muted">Master kill switch · saved to disk instantly · refuses every new entry (hard check); open positions are yours to manage in MT5</small></div></div>
+        <div class="form" id="acct-form"></div>
+        <details class="drawer"><summary>Other account rules</summary><div class="form" id="acct-more"></div></details>
+        <h3>Broker symbols <small>saved into every rule on that symbol (config/strategies.json)</small></h3>
+        <div id="broker-table" class="table-x"></div>
+        <button class="primary" id="acct-save"><span>Save &amp; Apply Live</span></button>
+      </div>
+    </div>
+    <div class="stack">
+      <div class="card" id="strat-card">
+        <h2>Strategies <small>config/strategies.json · hot-reloaded by the next scan</small><span class="dirty" hidden>Unsaved changes</span></h2>
+        <div id="strat-table" class="table-x"></div>
+        <button class="primary" id="strat-save"><span>Save Strategies</span></button>
+      </div>
+      <div class="card" id="watch-card">
+        <h2>Live watchers <small>read-only · live journal</small></h2>
+        <div id="jpy7"></div>
+        <div id="shadow-count"></div>
+        <div class="row"><button id="shadow-run">Run meta_label_report.py</button><span id="shadow-status" class="muted small mono"></span></div>
+        <pre id="shadow-out" class="log" hidden></pre>
+      </div>
+    </div>
+    <div class="stack">
+      <div class="card" id="news-card">
+        <h2>News engine <small>ForexFactory red folder + manual blocks · fail-closed</small></h2>
+        <div id="news-alert"></div>
+        <dl id="news-kv" class="kv"></dl>
+        <div class="row" style="margin-top:10px"><button id="btn-news-sync">Sync FF News Now</button> <span id="news-sync" class="muted small"></span></div>
+        <h3>Blocks · now and upcoming</h3>
+        <div id="news-blocks" class="table-x"></div>
+        <h3>Sync settings <small>config/news_sync.json</small><span class="dirty" hidden>Unsaved changes</span></h3>
+        <div class="form" id="news-settings"></div>
+        <button id="news-settings-save">Save news settings</button>
+        <h3>Manual blackout events <small>config/news_blackout_manual.json · merged at once, no fetch</small></h3>
+        <div id="manual-list" class="table-x"></div>
+        <div class="manual-add">
+          <input type="date" id="man-date" aria-label="date"><input type="time" id="man-time" aria-label="time">
+          <select id="man-tz" aria-label="time zone"><option value="America/New_York">ET</option><option value="Asia/Kolkata">IST</option><option value="UTC">UTC</option></select>
+          <input type="text" id="man-name" placeholder="event name" aria-label="event name">
+          <select id="man-sym" aria-label="blocked symbols"><option value="*">all symbols</option></select>
+          <button id="man-add">Add block</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
 <!-- 1 LAB ----------------------------------------------------------------------------------------->
-<section id="tab-lab" class="tab active">
+<section id="tab-lab" class="tab">
   <div class="grid lab">
     <aside class="card side">
       <h2>Strategies <small>2020–2024 · sealed after</small></h2>
@@ -155,32 +243,6 @@
 
 <!-- 3 LIVE ---------------------------------------------------------------------------------------->
 <section id="tab-live" class="tab">
-  <div class="card copilot">
-    <div class="cp-head">
-      <h2>Co-Pilot <small id="cp-profile">manual execution</small></h2>
-      <span class="pill alert-only" title="execution_mode copilot_alert_only: the backend never sends an order to this account">ALERT-ONLY · you place every order in MT5</span>
-      <span id="cp-feed" class="pill"></span>
-      <span class="cp-replay" id="cp-replay">
-        <input type="datetime-local" id="cp-time" step="60" max="2024-12-31T23:59" title="replay time, UTC (2025+ is sealed)">
-        <button id="cp-go">Replay at (UTC)</button><button id="cp-reset" title="clear the fills logged in replay">Reset replay ledger</button>
-      </span>
-      <button id="cp-alerts" class="cp-alerts">Enable sound + notifications</button>
-    </div>
-    <div id="cp-error"></div>
-    <div id="cp-stats" class="kpis"></div>
-    <div class="cp-grid">
-      <div>
-        <h3>Per-asset open risk <small id="cp-cap"></small></h3>
-        <div id="cp-assets"></div>
-        <h3>Logged positions <small>your manual fills</small></h3>
-        <div id="cp-open" class="table-x"></div>
-      </div>
-      <div>
-        <h3>Trade tickets <small id="cp-now"></small></h3>
-        <div id="cp-tickets"></div>
-      </div>
-    </div>
-  </div>
   <div class="grid three">
     <div class="stack">
       <div class="card">
@@ -221,18 +283,7 @@
     </div>
     <div class="stack">
       <div class="card">
-        <h2>News blackout <small>ForexFactory red folder · auto-sync daily · config/news_blackout.json</small></h2>
-        <div id="news-alert"></div>
-        <div class="row"><button id="btn-news-sync">Sync FF News Now</button> <span id="news-sync" class="muted small"></span></div>
-        <div id="news-events"></div>
-        <details class="drawer">
-          <summary>Edit raw JSON</summary>
-          <textarea id="news-json" spellcheck="false"></textarea>
-          <button id="save-news">Validate &amp; save news file</button>
-        </details>
-      </div>
-      <div class="card">
-        <h2>Config <small>validated · atomic · audited · applies at engine restart</small></h2>
+        <h2>Engine config <small>validated · atomic · audited · applies at engine restart</small></h2>
         <h3>Risk limits</h3>
         <div class="form" id="risk-form">
           <label>risk per trade % <input name="risk_per_trade_pct" type="number" step="0.05" min="0.05" max="1"></label>
@@ -240,12 +291,7 @@
           <label>spread × median cap <input name="spread_median_mult" type="number" step="0.1" min="1" max="5"></label>
           <button id="save-risk">Save risk limits</button>
         </div>
-        <h3>Account profile <small>config/account_profile.json</small></h3>
-        <div id="profile-form" class="form"></div>
-        <button id="save-profile">Save account profile</button>
-        <h3>Strategy parameters <small>config/strategies.json · co-pilot</small></h3>
-        <div id="strat-params"></div>
-        <button id="save-strats">Save strategies</button>
+        <p class="muted small">Account profile, strategies and news settings live in the <b>Command Center</b> tab.</p>
         <details class="drawer">
           <summary>Change history</summary>
           <div id="audit" class="log"></div>

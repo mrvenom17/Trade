@@ -14,3 +14,6 @@ models/challenger.*
 data/config_history/
 data/config_audit.jsonl
 data/news_sync_meta.json
+data/live_state.json
+data/copilot_replay_state.json
+data/dashboard.log

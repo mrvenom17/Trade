@@ -467,6 +467,35 @@ best DSR 0.114 (gate 0.95). The best candidate (v2_cross risk-neutral tier, logi
 log-only until >= 200 resolved live 2027 trades (with real broker spreads) accumulate, audited by
 `research/meta_label_report.py` against its frozen promotion gate.
 
+## Command Center (Book 1 on macOS)
+
+`scripts/run_mac_dashboard.sh` starts the dashboard under `caffeinate -i -s`; use `install` to add it as a
+login LaunchAgent that restarts if it stops. Open http://127.0.0.1:8000 and the **Command Center** tab.
+
+- **Live data on macOS.** The MetaTrader5 Python package exists only on Windows. On a Mac, run
+  `scripts/run_mac_dashboard.sh mql5`, compile `MSLE_Export` in MetaEditor, and attach it to one chart.
+  `mql5/MSLE_Export.mq5` is an *indicator*, and MT5 does not allow trade calls in indicators.
+  - It writes quotes, account balance and equity every 2 s, and M1 bars once per new bar, into `MQL5/Files`.
+  - The dashboard reads those files through `msle.copilot.FileFeed`.
+  - Feed choice (`MSLE_COPILOT_FEED`, default `auto`): the MetaTrader5 package on Windows, otherwise the export
+    files, otherwise the replay. The header pill shows LIVE or REPLAY, the last tick, and whether it is stale.
+  - Set `MSLE_MT5_FILES` if the terminal's `MQL5/Files` is elsewhere.
+  - Check with Alpha that a data-only indicator is allowed on the account.
+- **Panels.** The account profile, including the master "pause new tickets" switch, and the strategy, broker
+  symbol and news settings are saved through `/api/config/<name>/apply`: validated, written atomically, audited,
+  and read on the next Co-Pilot pass. Manual news events are merged into `news_blackout.json` with no network fetch.
+- **Tickets.**
+  - Each value (symbol, side, lot, stop, suggested TP) has a Copy button. The suggested TP is the profit-cap room,
+    shown only when no other position is open. The scheduled exit is shown in IST with a countdown, and a warning
+    appears when red-folder news falls inside the trade window.
+  - The buttons are **Accept & Mark Placed** (your actual fill price and spread), **Skip / Missed**, and
+    **Close Position** (exit price and MT5's realized $).
+  - The journal (`data/msle.sqlite`) is the source of truth. `data/live_state.json` is an atomic, readable copy of it.
+  - A live close updates the #7 −8R monitor and appends its R to `data/shadow_meta_log.jsonl`.
+- **Alerts.** You get a chime and an optional macOS banner (osascript) for each new APPROVED ticket and 5 min before
+  a scheduled exit. A red FLATTEN ALL banner appears when the daily profit cap is hit.
+  - Alerts fire only while a browser tab is open on the dashboard.
+
 ## Broker / prop-firm hosting
 
 Keep FundingPips accounts **off cloud VPS / datacenter IPs and VPNs**. Run them from a residential

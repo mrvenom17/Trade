@@ -8,6 +8,8 @@
                  catastrophe stop); only rules with a live signal can be enabled.
   account_profile  config/account_profile.json: the account's rules (msle.copilot.AccountProfile; default
                  Alpha Capital Direct $2,500). execution_mode can only be "copilot_alert_only".
+  news_sync      config/news_sync.json: ForexFactory filter (impact, currencies, blackout minutes, symbol map).
+  news_manual    config/news_blackout_manual.json: hand-entered blackout events (merged by msle.news_sync).
 
 A write goes to a temp file in the same folder, is fsynced and os.replace()d over the old one (no torn file).
 The previous version is copied to data/config_history/<name>.<UTC stamp>.json and a unified diff is appended to
@@ -21,7 +23,7 @@ import shutil
 import tempfile
 from datetime import UTC, date, datetime
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -76,8 +78,24 @@ class NewsFile(Strict):
     events: Annotated[list[NewsEvent], Field(max_length=2000)]
 
 
+class NewsSyncFile(Strict):
+    url: Annotated[str, Field(pattern=r"^https://nfs\.faireconomy\.media/[A-Za-z0-9_./-]+\.json$")]
+    impact: Annotated[list[Literal["High", "Medium", "Low"]], Field(min_length=1)]
+    currencies: Annotated[list[Annotated[str, Field(pattern=r"^[A-Z]{3}$")]], Field(min_length=1, max_length=12)]
+    pre_minutes: Annotated[int, Field(ge=0, le=120)]
+    post_minutes: Annotated[int, Field(ge=0, le=120)]
+    currency_symbols: dict[Annotated[str, Field(pattern=r"^[A-Z]{3}$")],
+                           Annotated[list[Annotated[str, Field(pattern=r"^(\*|[A-Za-z0-9._#-]{2,20})$")]], Field(min_length=1)]]
+
+
+class ManualNewsFile(Strict):
+    note: Annotated[str, Field(max_length=500)] | None = None
+    events: Annotated[list[NewsEvent], Field(max_length=200)]
+
+
 FILES = {"risk_limits": "risk_limits.json", "news_blackout": "news_blackout.json", "strategies": "strategies.json",
-         "account_profile": "account_profile.json"}
+         "account_profile": "account_profile.json", "news_sync": "news_sync.json",
+         "news_manual": "news_blackout_manual.json"}
 
 
 class ConfigManager:
@@ -106,6 +124,10 @@ class ConfigManager:
             self._check_with(new, lambda p: load_news(p))
         elif name == "account_profile":
             new = AccountProfile.model_validate(patch).model_dump()
+        elif name == "news_sync":
+            new = NewsSyncFile.model_validate(patch).model_dump()
+        elif name == "news_manual":
+            new = ManualNewsFile.model_validate(patch).model_dump(exclude_none=True)
         else:
             new = json.loads(CopilotStrategies.model_validate(patch).model_dump_json())
         return new

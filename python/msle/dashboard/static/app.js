@@ -121,6 +121,7 @@ $$("nav button").forEach((b) => b.addEventListener("click", () => {
   requestAnimationFrame(() => window.dispatchEvent(new Event("resize")));
   if (b.dataset.tab === "data") loadIngest();
   if (b.dataset.tab === "live") loadConfig();
+  if (b.dataset.tab === "cc") { loadCC(); loadCopilot(); }
   if (b.dataset.tab === "mc" && S.result) renderMC();
 }));
 window.addEventListener("resize", moveInk);
@@ -800,110 +801,209 @@ function renderLive(L) {
   }
 }
 // ---- co-pilot (alert only: you execute in MT5; the backend never places an order) ------------------------------
-const CP = { seen: new Set(), alerts: false, last: null };
+const CP = { seen: new Set(), alerts: false, native: localStorage.getItem("msle.native") === "1", last: null };
 const usd = (v) => isNum(v) ? `$${Number(v).toFixed(2)}` : "—";
 const hm = (s) => { if (!isNum(s)) return "—"; s = Math.max(0, s); const hh = Math.floor(s / 3600), mm = Math.floor((s % 3600) / 60); return `${hh}h ${String(mm).padStart(2, "0")}m`; };
 const RULE_NAME = { xau_ny_mom: "#1 XAU Mom", eurusd_fade_short: "#4 EUR Fade", noise_area: "NA band+VWAP L/S", nas100_open_mom: "#2 NAS100",
-  usdjpy_lon_trend_mom: "#7 JPY Trend", gotobi_postfix_short: "Gotobi JPY Short" };
+  usdjpy_lon_trend_mom: "#7 JPY Trend", gotobi_postfix_short: "Gotobi 20-pip" };
+const BOOK1 = ["eurusd_fade_short", "nas100_open_mom", "usdjpy_lon_trend_mom", "gotobi_postfix_short"];
+const zf = (zone, o = {}) => new Intl.DateTimeFormat("en-GB", { timeZone: zone, weekday: "short", hour: "2-digit", minute: "2-digit", hour12: false, ...o });
+const IST_F = zf("Asia/Kolkata"), ET_F = zf("America/New_York"), UTC_F = zf("UTC");
+const ist = (t) => `${IST_F.format(new Date(t * 1000))} IST`, etz = (t) => `${ET_F.format(new Date(t * 1000))} ET`, utcz = (t) => `${UTC_F.format(new Date(t * 1000))} UTC`;
+const secs = (iso) => Date.parse(iso) / 1000;
+const CMD = { profile: null, strats: null, news: null, digits: {} };
+const digitsOf = (sym) => CMD.digits[sym] ?? 5;
+const price = (v, sym) => isNum(v) ? Number(v).toFixed(digitsOf(sym)) : "—";
 function meter(label, used, cap, detail) {
   const share = isNum(used) && cap ? Math.max(0, used) / cap : 0, lvl = share > 0.85 ? "bad" : share > 0.6 ? "warn" : "";
   return h("div", { class: "meter" }, h("div", { class: "top" }, h("span", {}, label), h("span", { class: "mono" }, detail)),
     h("div", { class: "track" }, h("div", { class: `fill ${lvl}`, style: `width:${Math.min(100, share * 100)}%` })));
 }
-function beep() {
+function beep(times = 1) {
   try {
-    const a = new (window.AudioContext || window.webkitAudioContext)(), o = a.createOscillator(), g = a.createGain();
-    o.connect(g); g.connect(a.destination); o.frequency.value = 880; g.gain.setValueAtTime(0.18, a.currentTime);
-    g.gain.exponentialRampToValueAtTime(0.001, a.currentTime + 0.6); o.start(); o.stop(a.currentTime + 0.6);
+    const a = new (window.AudioContext || window.webkitAudioContext)();
+    for (let i = 0; i < times; i++) {
+      const o = a.createOscillator(), g = a.createGain(), t0 = a.currentTime + i * 0.28;
+      o.connect(g); g.connect(a.destination); o.frequency.value = times > 1 ? 660 : 880; g.gain.setValueAtTime(0.18, t0);
+      g.gain.exponentialRampToValueAtTime(0.001, t0 + 0.25); o.start(t0); o.stop(t0 + 0.25);
+    }
   } catch { /* no audio */ }
 }
-function alertTicket(t) {
-  toast(`TRADE TICKET · ${t.side > 0 ? "BUY" : "SELL"} ${t.symbol} ${isNum(t.lots) ? t.lots.toFixed(2) + " lot" : ""} · stop ${fmt(t.stop, 5)}`, "ok");
-  if (!CP.alerts) return;
-  beep();
-  if ("Notification" in window && Notification.permission === "granted")
-    new Notification(`${t.action.toUpperCase()} ${t.side > 0 ? "BUY" : "SELL"} ${t.symbol}`, { body: `${RULE_NAME[t.strategy] || t.strategy} · lot ${fmt(t.lots)} · stop ${fmt(t.stop, 5)} · risk ${usd(t.risk_usd)}` });
+function notify(key, title, body, urgent = false) {          // once per key: toast + chime + macOS banner
+  if (CP.seen.has(key)) return;
+  CP.seen.add(key);
+  toast(`${title} · ${body}`, urgent ? "err" : "ok");
+  if (CP.alerts) beep(urgent ? 3 : 1);
+  if (CP.native) api("/api/notify", { method: "POST", body: { title, body } }).catch(() => {});
+  else if (CP.alerts && "Notification" in window && Notification.permission === "granted") new Notification(title, { body });
 }
 $("#cp-alerts").addEventListener("click", async () => {
   CP.alerts = !CP.alerts;
   if (CP.alerts && "Notification" in window && Notification.permission === "default") await Notification.requestPermission();
   $("#cp-alerts").classList.toggle("on", CP.alerts);
-  $("#cp-alerts").textContent = CP.alerts ? "Sound + notifications on" : "Enable sound + notifications";
+  $("#cp-alerts").textContent = CP.alerts ? "Sound on" : "Enable sound";
   if (CP.alerts) beep();
 });
+function nativeLabel() { $("#cp-native").classList.toggle("on", CP.native); $("#cp-native").textContent = `macOS notifications: ${CP.native ? "on" : "off"}`; }
+$("#cp-native").addEventListener("click", async () => {
+  CP.native = !CP.native;
+  localStorage.setItem("msle.native", CP.native ? "1" : "0");
+  nativeLabel();
+  if (CP.native) {
+    const r = await api("/api/notify", { method: "POST", body: { title: "MSLE Co-Pilot", body: "macOS notifications are on" } }).catch((e) => ({ ok: false, detail: e.message }));
+    if (!r.ok) toast(`macOS notification failed: ${r.detail || "unknown"}`, "err");
+  }
+});
+nativeLabel();
+async function copy(text, btn) {
+  try { await navigator.clipboard.writeText(text); btn.textContent = "Copied"; btn.classList.add("done"); }
+  catch { toast(`Copy failed: select it by hand: ${text}`, "err"); }
+  setTimeout(() => { btn.textContent = "Copy"; btn.classList.remove("done"); }, 1200);
+}
+function copyRow(label, value, note) {
+  const v = String(value), empty = v === "—";
+  return h("div", { class: "cp-row" }, h("span", { class: "lab" }, label), h("b", { class: "mono" }, v),
+    h("button", { class: "copy", disabled: empty, "aria-label": `copy ${label}`, onclick: (e) => copy(v, e.currentTarget) }, "Copy"),
+    note ? h("small", { class: "muted note" }, note) : null);
+}
+function dialog(title, fields, okText = "Confirm") {          // native <dialog>; resolves to {k: value} or null
+  const dlg = $("#dlg");
+  $("#dlg-title").textContent = title;
+  $("#dlg-ok").textContent = okText;
+  $("#dlg-body").replaceChildren(...fields.map((f) => h("label", {}, h("span", { class: "lab" }, f.label),
+    h("input", { name: f.k, type: f.type || "number", step: f.step || "any", value: f.value ?? "", placeholder: f.placeholder || "", required: !!f.required }))));
+  dlg.showModal();
+  dlg.querySelector("input")?.focus();
+  return new Promise((res) => dlg.addEventListener("close", () => {
+    if (dlg.returnValue !== "ok") return res(null);
+    res(Object.fromEntries(fields.map((f) => { const v = dlg.querySelector(`[name=${f.k}]`).value; return [f.k, f.type === "text" ? v : v === "" ? null : Number(v)]; })));
+  }, { once: true }));
+}
+async function cpPost(path, body, ok) {
+  try { const r = await api(path, { method: "POST", body }); toast(`${ok}${isNum(r.pnl) ? ` · P&L ${usd(r.pnl)}${isNum(r.r) ? ` (${fmt(r.r)} R)` : ""}` : ""}`, "ok"); loadCopilot(); }
+  catch (e) { toast(`Refused: ${e.message}`, "err"); }
+}
+async function placeTicket(t) {
+  const v = await dialog(`Mark placed · ${t.side > 0 ? "BUY" : "SELL"} ${t.symbol}`, [
+    { k: "lots", label: "lots filled", value: fmt(t.lots), step: "0.01", required: true },
+    { k: "entry", label: "actual MT5 fill price", value: price(t.entry, t.symbol), required: true },
+    { k: "stop", label: "stop loss placed", value: price(t.stop, t.symbol), required: true },
+    { k: "spread_pts", label: "live spread (points)", value: isNum(t.spread_pts) ? Math.round(t.spread_pts) : "" },
+    { k: "note", label: "note", type: "text", value: "" }], "Accept & Mark Placed");
+  if (v) cpPost("/api/copilot/fill", { ticket_id: t.id, ...v, spread_pts: v.spread_pts ?? null }, "Position logged");
+}
+async function skipTicket(t) {
+  const v = await dialog(`Skip / missed · ${RULE_NAME[t.strategy] || t.strategy}`, [{ k: "reason", label: "reason", type: "text", value: "skipped / missed" }], "Skip ticket");
+  if (v) cpPost("/api/copilot/skip", { ticket_id: t.id, reason: v.reason || "skipped / missed" }, "Ticket skipped");
+}
+async function closePosition(f) {
+  const v = await dialog(`Close position · ${f.side > 0 ? "BUY" : "SELL"} ${f.symbol} ${fmt(f.lots)}`, [
+    { k: "exit", label: "actual MT5 exit price", value: "", required: true },
+    { k: "pnl_usd", label: "realized $ P&L from MT5 (blank = computed)", value: "", placeholder: "e.g. -12.40" },
+    { k: "note", label: "note", type: "text", value: "" }], "Close Position");
+  if (v) cpPost("/api/copilot/close", { ticket_id: f.ticket_id, exit: v.exit, pnl_usd: v.pnl_usd, note: v.note }, "Close logged");
+}
 function ticketCard(t) {
-  const buy = t.side > 0, exit = t.action === "exit";
-  const etT = (x) => isNum(x) ? `${et(x)} ET` : "—";
+  const buy = t.side > 0, exit = t.action === "exit", pend = t.status === "pending";
   const head = h("div", { class: "t-head" },
     h("b", { class: buy ? "side-buy" : "side-sell" }, `${exit ? "CLOSE · " : t.action === "flip" ? "FLIP · " : ""}${buy ? "BUY" : "SELL"} ${t.symbol}`),
     h("span", { class: "muted" }, RULE_NAME[t.strategy] || t.strategy),
-    h("span", { class: `tag ${t.status === "pending" ? (t.approved ? "ready" : "retired") : "bench"}` },
-      t.status === "pending" ? (t.approved ? "ACTIONABLE" : "BLOCKED") : t.status.toUpperCase()));
-  const f = (label, v) => h("div", {}, h("span", {}, label), h("b", {}, v));
-  const grid = h("div", { class: "t-grid" }, exit ? [f("Price now", fmt(t.entry, 5)), f("Act by", etT(t.act_by_utc))] : [
-    f("Recommended lot", fmt(t.lots)), f("Entry (signal)", fmt(t.entry, 5)), f("Hard stop", fmt(t.stop, 5)),
-    f("Dollar risk", `${usd(t.risk_usd)}`), f("Target risk", usd(t.target_usd)), f("Time exit", etT(t.exit_utc)), f("Act by", etT(t.act_by_utc))]);
-  const checks = h("div", { class: "checks" }, ...(t.checks || []).map((c) =>
-    h("div", { class: c.ok ? "ok" : c.hard ? "no" : "warn" }, c.name, " ", h("small", {}, c.detail))));
+    h("span", { class: `tag ${pend ? (t.approved ? "ready" : "retired") : "bench"}` }, pend ? (t.approved ? "APPROVED" : "BLOCKED") : t.status.toUpperCase()));
   const act = h("div", { class: "t-act" });
-  if (t.status === "pending" && !exit) {
-    const lots = h("input", { type: "number", step: "0.01", min: "0.01", value: fmt(t.lots), "aria-label": "filled lots" });
-    const px = h("input", { type: "number", step: "any", value: +Number(t.entry).toFixed(5), "aria-label": "fill price" });
-    const sl = h("input", { type: "number", step: "any", value: +Number(t.stop).toFixed(5), "aria-label": "stop placed" });
-    act.append(h("label", {}, "lots", lots), h("label", {}, "fill", px), h("label", {}, "stop", sl),
-      h("button", { class: "primary", onclick: () => cpPost("/api/copilot/fill", { ticket_id: t.id, lots: Number(lots.value), entry: Number(px.value), stop: Number(sl.value) }, "Fill logged") },
-        "Mark executed / log fill"));
-  } else if (exit) {
-    act.append(h("span", { class: "muted small" }, "Close the open position in MT5, then log the close under Logged positions."));
+  if (exit) {
+    return h("div", { class: `ticket ${t.status} approved` }, head,
+      h("div", { class: "cp-rows" }, copyRow("Symbol", t.symbol), copyRow("Close price now", price(t.entry, t.symbol)),
+        h("div", { class: "cp-row" }, h("span", { class: "lab" }, "Act by"), h("b", { class: "mono" }, ist(t.act_by_utc)))),
+      h("p", { class: "muted small" }, "Close it in MT5, then press Close Position under Open positions."));
   }
-  const sh = t.shadow, pct = (x) => isNum(x) ? `${Math.round(x * 100)}%` : "—";
-  const badge = sh ? h("div", { class: "muted small", title: "Shadow meta-labeler: logged for research only; never changes lots, stops, checks or approval" },
-    isNum(sh.p_win_logreg) ? `Shadow ML [log-only]: p_win=${pct(sh.p_win_logreg)} (gbdt ${pct(sh.p_win_gbdt)}) · E[R]=${sh.expected_r >= 0 ? "+" : ""}${Number(sh.expected_r).toFixed(2)}`
+  const tp = t.tp_suggest, hard = (t.checks || []).filter((c) => c.hard && !c.ok);
+  const live = CP.last?.feed !== "replay";                   // countdowns run on the wall clock: live only
+  const rows = h("div", { class: "cp-rows" },
+    copyRow("Symbol", t.symbol), copyRow("Side", buy ? "BUY" : "SELL"), copyRow("Lot size", fmt(t.lots)),
+    copyRow("Stop loss (hard)", price(t.stop, t.symbol)),
+    copyRow("Take profit (suggested)", tp?.price ? price(tp.price, t.symbol) : "—", tp?.note || "daily profit cap off"),
+    h("div", { class: "cp-row" }, h("span", { class: "lab" }, "Scheduled exit"), h("b", { class: "mono" }, isNum(t.exit_utc) ? ist(t.exit_utc) : "—"),
+      isNum(t.exit_utc) && live ? h("span", { class: "cd", "data-until": t.exit_utc * 1000 }, "…") : null,
+      h("small", { class: "muted note" }, isNum(t.exit_utc) ? `${etz(t.exit_utc)} · time exit: close it by hand` : "")));
+  const info = h("div", { class: "muted small t-info mono" }, `signal entry ${price(t.entry, t.symbol)} · risk ${usd(t.risk_usd)} (target ${usd(t.target_usd)}) · act by ${ist(t.act_by_utc)} `,
+    pend && live ? h("span", { class: "cd", "data-until": t.act_by_utc * 1000 }, "…") : null);
+  const warn = [t.news_in_window ? h("div", { class: "alert blocked" }, `⚠ RED-FOLDER NEWS IN THE TRADE WINDOW: ${t.news_in_window}`) : null,
+    ...hard.map((c) => h("div", { class: "alert blocked" }, `✗ ${c.name}: ${c.detail}`))];
+  const checks = h("details", { class: "drawer" }, h("summary", {}, `All ${(t.checks || []).length} rule checks`), h("div", { class: "checks" },
+    ...(t.checks || []).map((c) => h("div", { class: c.ok ? "ok" : c.hard ? "no" : "warn" }, c.name, " ", h("small", {}, c.detail)))));
+  if (pend) act.append(h("button", { class: "primary", onclick: () => placeTicket(t) }, "Accept & Mark Placed"),
+    h("button", { onclick: () => skipTicket(t) }, "Skip / Missed"));
+  const sh = t.shadow, p100 = (x) => isNum(x) ? `${Math.round(x * 100)}%` : "—";
+  const badge = sh ? h("div", { class: "shadow-badge", title: "Shadow meta-labeler: logged for research only; never changes lots, stops, checks or approval" },
+    isNum(sh.p_win_logreg) ? `Shadow ML [log-only]: p_win=${p100(sh.p_win_logreg)} · E[R]=${sh.expected_r >= 0 ? "+" : ""}${Number(sh.expected_r).toFixed(2)}`
       : `Shadow ML [log-only]: ${sh.note || "not scored"}`) : null;
-  return h("div", { class: `ticket ${t.status} ${t.approved ? "approved" : "blocked"}` }, head, grid, checks, ...(badge ? [badge] : []), act);
+  return h("div", { class: `ticket ${t.status} ${t.approved ? "approved" : "blocked"}` }, head, ...warn, rows, info, badge, checks, act);
 }
-async function cpPost(path, body, ok) {
-  try { const r = await api(path, { method: "POST", body }); toast(`${ok}${isNum(r.pnl) ? ` · P&L ${usd(r.pnl)}` : ""}`, "ok"); loadCopilot(); }
-  catch (e) { toast(`Refused: ${e.message}`, "err"); }
+function renderFeed(fs) {
+  if (!fs) return;
+  const p = $("#feed-pill"), cls = fs.mode === "REPLAY" ? "MOCK" : fs.level === "good" ? "LIVE" : fs.level === "bad" ? "OFFLINE" : "WARN";
+  p.className = `pill status ${cls}`;
+  const last = fs.last_bar_utc ? `${fs.last_bar_utc.slice(11, 16)} UTC` : "no data";
+  p.querySelector("b").textContent = fs.mode === "REPLAY" ? `REPLAY · ${fs.last_bar_utc.slice(0, 16).replace("T", " ")}`
+    : `LIVE · ${fs.source === "mt5" ? "MT5" : "MT5 export"} · ${last}${fs.stale ? " · STALE" : fs.level === "warn" ? " · closed" : ""}`;
+  p.title = `${fs.detail}${fs.folder ? `\n${fs.folder}` : ""}`;
+}
+function renderFlatten(d) {
+  const A = d.account, P = d.profile, box = $("#flatten"), open = Object.keys(d.open || {}).length;
+  box.hidden = !A.profit_cap_hit;
+  if (!A.profit_cap_hit) return;
+  box.className = `flatten ${open ? "" : "done"}`;
+  box.textContent = open ? `FLATTEN ALL POSITIONS · daily profit cap ${usd(P.daily_profit_cap_usd)} reached (today ${A.day_pnl >= 0 ? "+" : ""}${usd(A.day_pnl)}) · close all ${open} in MT5 now · no new entries until ${ist(secs(A.reset_utc))}`
+    : `Daily profit cap ${usd(P.daily_profit_cap_usd)} reached · done for today · next session after ${ist(secs(A.reset_utc))}`;
+  if (open) notify(`cap:${A.reset_utc}`, "FLATTEN ALL POSITIONS", `daily profit cap ${usd(P.daily_profit_cap_usd)} reached: close everything in MT5`, true);
 }
 function renderCopilot(d) {
   CP.last = d;
-  const A = d.account, P = d.profile;
+  const A = d.account, P = d.profile, now = secs(d.now_utc);
+  renderFeed(d.feed_status);
+  renderFlatten(d);
+  renderWatch(d.watch);
   $("#cp-profile").textContent = `${P.name} · ${A.source === "mt5" ? "MT5 account" : "manual ledger"}`;
-  $("#cp-feed").textContent = d.feed === "replay" ? `REPLAY FEED · ${d.now_utc.slice(0, 16).replace("T", " ")} UTC` : "MT5 FEED (read-only)";
+  $("#cp-feed").textContent = d.feed === "replay" ? `REPLAY FEED · ${d.now_utc.slice(0, 16).replace("T", " ")} UTC` : `${d.feed === "mt5" ? "MT5" : "MT5 EXPORT"} FEED (read-only)`;
   $("#cp-feed").className = `pill ${d.feed === "replay" ? "status MOCK" : "status LIVE"}`;
   $("#cp-replay").hidden = d.feed !== "replay";
   if (d.replay_utc && document.activeElement !== $("#cp-time")) $("#cp-time").value = d.replay_utc.slice(0, 16);
   const nx = d.news?.next;
   kpis("#cp-stats", [
     { label: "equity", value: A.equity, render: (v) => usd(v), health: "neutral" },
-    { label: `daily floor · reset ${P.daily_reset_utc} UTC in ${hm(A.reset_in_s)}`, value: A.daily_floor, render: (v) => usd(v), health: health(A.daily_room, 40, 20) },
+    { label: `today closed · profit cap ${P.daily_profit_cap_usd ? usd(P.daily_profit_cap_usd) : "off"}`, value: A.today_profit, render: (v) => `${v >= 0 ? "+" : ""}${usd(v)}`,
+      health: A.profit_cap_hit ? "bad" : A.today_profit >= 0 ? "good" : "warn" },
+    { label: `daily floor (${P.daily_loss_base.replace("_", " ")}) · reset ${ist(secs(A.reset_utc))}`, value: A.daily_floor, render: (v) => usd(v), health: health(A.daily_room, 40, 20) },
     { label: `trailing floor · ${P.trailing_dd_pct}% of HWM ${usd(A.hwm)}`, value: A.trail_floor, render: (v) => usd(v), health: health(A.trail_room, 60, 30) },
     { label: `payout progress · target ${usd(A.payout_target)}`, value: (A.payout_progress ?? 0) * 100, render: (v) => pct(v, 0), health: A.payout_eligible ? "good" : "neutral" },
     { label: `best day / total · rule ≤ ${P.consistency_best_day_pct}%`, value: isNum(A.best_day_share) ? A.best_day_share * 100 : "—", render: (v) => pct(v, 1),
       health: !isNum(A.best_day_share) ? "neutral" : A.best_day_share * 100 <= P.consistency_best_day_pct ? "good" : "warn" },
-    { label: A.total_profit - A.today_profit > 0 ? "max safe profit left today" : "max safe profit today · no banked profit yet",
-      value: A.total_profit - A.today_profit > 0 ? A.max_safe_profit_today : "—", render: (v) => usd(v), health: "neutral" },
     { label: d.news?.replay ? "news · replay has no historical calendar" : nx ? `next news blackout · ${nx.name}` : "news calendar",
       value: d.news?.replay ? "n/a" : d.news?.blocked ? "BLACKOUT" : nx ? hm(nx.in_s - P.news_blackout_min * 60) : "none", render: (v) => v,
       health: d.news?.blocked ? "bad" : d.news?.replay ? "warn" : "neutral" }]);
-  $("#cp-error").replaceChildren(...(d.errors || []).map((e) => h("div", { class: "alert" }, e)));
+  $("#cp-error").replaceChildren(...(P.pause_new_tickets ? [h("div", { class: "alert blocked" }, "⏸ NEW TICKETS PAUSED (master switch, Account & risk profile): every new entry is refused")] : []),
+    ...(d.errors || []).map((e) => h("div", { class: "alert" }, e)));
   $("#cp-cap").textContent = `cap ${usd(A.per_asset_cap)} per asset · ${P.asset_reopen_cooldown_min}-min same asset + side window`;
-  const syms = [...new Set(Object.values(d.open || {}).map((f) => f.symbol).concat(d.tickets.map((t) => t.symbol)))];
+  const open = Object.values(d.open || {});
+  const syms = [...new Set(open.map((f) => f.symbol).concat(d.tickets.map((t) => t.symbol)))];
   $("#cp-assets").replaceChildren(...(syms.length ? syms.map((sy) => {
     const a = A.per_asset[sy] || { open_risk_usd: 0, floating_usd: 0 }, loss = Math.max(a.open_risk_usd, -a.floating_usd);
     return meter(sy, loss, A.per_asset_cap, `${usd(loss)} / ${usd(A.per_asset_cap)}`);
   }) : [h("p", { class: "muted" }, "no open risk")]));
-  const open = Object.values(d.open || {});
-  $("#cp-open").replaceChildren(open.length ? h("div", {}, ...open.map((f) => {
-    const x = h("input", { type: "number", step: "any", placeholder: "exit price", "aria-label": "exit price" });
-    return h("div", { class: "t-act", style: "margin-bottom:6px" }, h("span", { class: "mono" }, `${f.side > 0 ? "BUY" : "SELL"} ${f.symbol} ${fmt(f.lots)} @ ${+Number(f.entry).toFixed(5)} · SL ${isNum(f.stop) ? +Number(f.stop).toFixed(5) : "none"}`),
-      x, h("button", { onclick: () => cpPost("/api/copilot/close", { ticket_id: f.ticket_id, exit: Number(x.value) }, "Close logged") }, "Log close"));
-  })) : h("p", { class: "muted" }, "none logged"));
+  $("#cp-open").replaceChildren(open.length ? h("div", { class: "positions" }, ...open.map((f) => h("div", { class: "pos" },
+    h("div", {}, h("b", { class: f.side > 0 ? "side-buy" : "side-sell" }, `${f.side > 0 ? "BUY" : "SELL"} ${f.symbol} ${fmt(f.lots)}`),
+      h("span", { class: "muted small" }, ` ${RULE_NAME[f.strategy] || f.strategy}`),
+      h("div", { class: "mono small" }, `@ ${price(f.entry, f.symbol)} · SL ${isNum(f.stop) ? price(f.stop, f.symbol) : "none"}${isNum(f.spread_pts) ? ` · spread ${f.spread_pts} pts` : ""}`),
+      isNum(f.exit_utc) ? h("div", { class: "small" }, `exit ${ist(f.exit_utc)} `, d.feed !== "replay" ? h("span", { class: "cd", "data-until": f.exit_utc * 1000 }, "…") : null) : null),
+    h("button", { onclick: () => closePosition(f) }, "Close Position")))) : h("p", { class: "muted" }, "flat · nothing logged open"));
   $("#cp-now").textContent = `${d.tickets.length} due now · enabled rules only`;
   $("#cp-tickets").replaceChildren(...(d.tickets.length ? d.tickets.map(ticketCard)
-    : [h("p", { class: "muted" }, "No signal due right now. Tickets appear here (with sound, once enabled) when an enabled rule triggers.")]));
-  for (const t of d.tickets) if (t.status === "pending" && t.approved && !CP.seen.has(t.id)) { CP.seen.add(t.id); alertTicket(t); }
+    : [h("p", { class: "muted" }, "No signal due right now. Tickets appear here (chime + macOS banner, once enabled) when an enabled rule triggers.")]));
+  tick();
+  for (const t of d.tickets) if (t.status === "pending" && t.approved)
+    notify(`t:${t.id}`, `APPROVED · ${t.side > 0 ? "BUY" : "SELL"} ${t.symbol}`, `${RULE_NAME[t.strategy] || t.strategy} · ${fmt(t.lots)} lot · SL ${price(t.stop, t.symbol)} · act by ${ist(t.act_by_utc)}`);
+  for (const f of open) if (isNum(f.exit_utc) && now >= f.exit_utc - 300 && now < f.exit_utc + 900)
+    notify(`x:${f.ticket_id}`, `EXIT IN 5 MIN · ${f.symbol}`, `${RULE_NAME[f.strategy] || f.strategy} scheduled exit ${ist(f.exit_utc)}: close it in MT5`, true);
 }
 async function loadCopilot() {
   try { renderCopilot(await api("/api/copilot")); }
@@ -919,20 +1019,230 @@ $("#cp-reset").addEventListener("click", async () => {
   if (!confirm("Clear the fills and closes logged in REPLAY mode? (The live journal is not touched.)")) return;
   await api("/api/copilot/replay", { method: "POST", body: { reset_ledger: true } }); loadCopilot();
 });
-setInterval(() => { if ($("#tab-live").classList.contains("active")) loadCopilot(); }, 5000);
-loadCopilot();
+setInterval(loadCopilot, 5000);                              // always: alerts must fire on any tab
 
-let NEWS = null;
+// ---- watchers ----------------------------------------------------------------------------------------------
+function renderWatch(w) {
+  if (!w) return;
+  const j = w.jpy7, share = Math.min(1, Math.max(0, -j.cum_r / -j.threshold_r));
+  $("#jpy7").replaceChildren(h("div", { class: "meter" }, h("div", { class: "top" }, h("span", {}, `#7 JPY Trend · live cumulative R · pause at ${j.threshold_r}R`),
+    h("span", { class: `mono ${j.breached ? "bad" : j.cum_r < 0 ? "warn" : "good"}` }, `${j.cum_r >= 0 ? "+" : ""}${fmt(j.cum_r)} R · ${j.trades} trades`)),
+  h("div", { class: "track" }, h("div", { class: `fill ${share > 0.75 ? "bad" : share > 0.4 ? "warn" : ""}`, style: `width:${share * 100}%` }))),
+  j.enabled === false ? h("p", { class: "muted small" }, "#7 is OFF in config/strategies.json.")
+    : j.breached ? h("div", { class: "alert blocked" }, `#7 reached ${fmt(j.cum_r)} R (≤ ${j.threshold_r}R rule). `, h("button", { class: "danger", onclick: pauseJpy7 }, "Pause #7 now"))
+      : h("p", { class: "muted small" }, "README rule: switch #7 off if its live net R reaches −8R. Counts logged live closes only (not replay)."));
+  const s = w.shadow;
+  $("#shadow-count").replaceChildren(meter(`Shadow ML [log-only] · resolved 2027 trades (gate P1)`, s.resolved, s.goal, `${s.resolved} / ${s.goal}`),
+    h("p", { class: "muted small" }, `${s.logged} pre-trade records · Gotobi resolved ${s.gotobi_resolved} (log-only, not counted) · never changes a ticket`));
+}
+async function pauseJpy7() {
+  if (!confirm("Switch #7 JPY Trend OFF in config/strategies.json? (No new #7 tickets; an open #7 position stays yours to manage.)")) return;
+  const doc = await api("/api/config/strategies");
+  doc.strategies.usdjpy_lon_trend_mom.enabled = false;
+  try { await api("/api/config/strategies/apply", { method: "PUT", body: { doc, reason: "#7 -8R live rule (Command Center)" } }); toast("#7 JPY Trend switched off", "ok"); loadCC(); loadCopilot(); }
+  catch (e) { toast(`Refused: ${e.message}`, "err"); }
+}
+$("#shadow-run").addEventListener("click", async () => {
+  const btn = $("#shadow-run"), out = $("#shadow-out");
+  btn.disabled = true;
+  try {
+    const { job } = await api("/api/shadow/report", { method: "POST" });
+    const r = await poll(job, $("#shadow-status"), performance.now());
+    out.hidden = false; out.textContent = r.output || "(no output)";
+    $("#shadow-status").textContent = `exit code ${r.rc}`;
+  } catch (e) { toast(e.message, "err"); }
+  btn.disabled = false;
+});
+
+// ---- command center panels (validated · atomic · hot: the next co-pilot pass reads them) -------------------------
+const ACCT = [["balance", "Balance $"], ["daily_loss_pct", "Daily loss %"], ["daily_loss_base", "Daily loss base", ["day_start", "initial"]],
+  ["daily_reset_utc", "Daily reset (UTC, HH:MM)", "time"], ["trailing_dd_pct", "Trailing DD %"], ["dd_mode", "DD mode", ["trailing_closed_intraday"]],
+  ["max_risk_per_asset_pct", "Max risk per asset %"], ["per_asset_safety_usd", "Per-asset safety cap $"], ["asset_reopen_cooldown_min", "Re-open cooldown (min)"],
+  ["consistency_best_day_pct", "Consistency best day %"], ["daily_profit_cap_usd", "Daily profit cap $ (0 = off)"], ["execution_mode", "Execution mode", "lock"]];
+function inp(k, v, kind) {
+  if (kind === "lock") return h("span", { class: "locked mono", title: "the only allowed mode: nothing here can place an order" }, `🔒 ${v}`);
+  if (Array.isArray(kind)) return h("select", { "data-k": k }, kind.map((o) => h("option", { value: o, selected: o === v }, o.replace(/_/g, " "))));
+  if (typeof v === "boolean") return h("input", { type: "checkbox", class: "switch", "data-k": k, checked: v });
+  if (typeof v === "number") return h("input", { type: "number", step: "any", "data-k": k, "data-num": "1", value: v });
+  return h("input", { type: "text", "data-k": k, value: v ?? "", ...(kind === "time" ? { pattern: "^([01]\\d|2[0-3]):[0-5]\\d$" } : {}) });
+}
+function readInputs(box, base) {
+  const out = structuredClone(base);
+  for (const i of box.querySelectorAll("[data-k]")) out[i.dataset.k] = i.type === "checkbox" ? i.checked : i.dataset.num ? Number(i.value) : i.value;
+  return out;
+}
+function dirty(card, on) { card.querySelector(".dirty").hidden = !on; }
+for (const id of ["#acct-card", "#strat-card"]) $(id).addEventListener("input", () => dirty($(id), true));
+$("#news-settings").addEventListener("input", () => { $("#news-card h3 .dirty").hidden = false; });
+async function apply(name, doc, reason) {
+  const r = await api(`/api/config/${name}/apply`, { method: "PUT", body: { doc, reason } });
+  return r;
+}
+function renderAccount(p) {
+  const main = new Set(ACCT.map((a) => a[0]).concat(["pause_new_tickets"]));
+  $("#acct-form").replaceChildren(...ACCT.map(([k, label, kind]) => h("label", {}, h("span", { class: "lab" }, label), inp(k, p[k], kind))));
+  $("#acct-more").replaceChildren(...Object.entries(p).filter(([k]) => !main.has(k)).map(([k, v]) => h("label", {}, h("span", { class: "lab" }, k.replace(/_/g, " ")), inp(k, v))));
+  $("#pause-switch").checked = p.pause_new_tickets;
+  $("#master").classList.toggle("on", p.pause_new_tickets);
+  $("#pause-label").textContent = p.pause_new_tickets ? "NEW TICKETS PAUSED" : "New tickets allowed";
+}
+function symbolsOf(doc) {
+  const by = {};
+  for (const s of Object.values(doc.strategies)) by[s.symbol] ||= s;
+  return Object.entries(by).sort();
+}
+function renderBroker(doc) {
+  const rows = symbolsOf(doc);
+  const cell = (sym, k, v, step) => h("input", { type: "number", step, "data-sym": sym, "data-b": k, value: v, "aria-label": `${sym} ${k}` });
+  $("#broker-table").replaceChildren(table([["symbol", (r) => r[0], "txt"], ["contract", (r) => cell(r[0], "contract_size", r[1].contract_size, "any")],
+    ["min lot", (r) => cell(r[0], "min_lot", r[1].min_lot, "0.01")], ["lot step", (r) => cell(r[0], "lot_step", r[1].lot_step, "0.01")],
+    ["digits", (r) => cell(r[0], "digits", Math.round(-Math.log10(r[1].point)), "1")]], rows));
+}
+function readBroker(doc) {
+  const out = structuredClone(doc);
+  for (const i of $$("#broker-table [data-b]")) for (const s of Object.values(out.strategies)) if (s.symbol === i.dataset.sym) {
+    if (i.dataset.b === "digits") s.point = Number((10 ** -Number(i.value)).toPrecision(6)); else s[i.dataset.b] = Number(i.value);
+  }
+  return out;
+}
+function renderStrats(doc) {
+  const rows = Object.entries(doc.strategies).sort((a, b) => (BOOK1.includes(b[0]) - BOOK1.includes(a[0])) || a[0].localeCompare(b[0]));
+  const stop = (k, s) => k === "gotobi_postfix_short" ? h("span", { class: "locked", title: "GOTOBI_STOP_PIPS in msle.strategies.atr_rules: the visible broker stop the research tested" }, "🔒 20 pips hard")
+    : k === "noise_area" ? `${s.catastrophe_stop_r}R catastr.` : `${s.stop_atr_mult}× ATR`;
+  const spread = (k, s) => s.max_spread_pips !== null && s.max_spread_pips !== undefined
+    ? h("span", { class: "unit" }, h("input", { type: "number", step: "0.1", "data-s": k, "data-k": "max_spread_pips", value: s.max_spread_pips, "aria-label": `${k} max spread pips` }), "pips")
+    : h("span", { class: "unit" }, h("input", { type: "number", step: "1", "data-s": k, "data-k": "max_spread_pts", value: s.max_spread_pts, "aria-label": `${k} max spread points` }), "pts");
+  $("#strat-table").replaceChildren(table([
+    ["on", ([k, s]) => h("input", { type: "checkbox", class: "switch", "data-s": k, "data-k": "enabled", checked: s.enabled, "aria-label": `${k} enabled` })],
+    ["rule", ([k, s]) => h("span", {}, h("b", {}, RULE_NAME[k] || k), " ", BOOK1.includes(k) ? h("span", { class: "tag ready" }, "BOOK 1")
+      : s.enabled ? h("span", { class: "tag waiting", title: "enabled, but not part of the Book 1 live config" }, "NOT BOOK 1") : null), "txt"],
+    ["symbol", ([k, s]) => h("input", { type: "text", "data-s": k, "data-k": "symbol", value: s.symbol, class: "sym", "aria-label": `${k} symbol` })],
+    ["risk %", ([k, s]) => h("input", { type: "number", step: "0.05", min: "0.05", max: "1", "data-s": k, "data-k": "risk_pct", value: s.risk_pct, "aria-label": `${k} risk` })],
+    ["max spread", ([k, s]) => spread(k, s)], ["stop", ([k, s]) => stop(k, s), "txt"]], rows));
+}
+function readStrats(doc) {
+  const out = structuredClone(doc);
+  for (const i of $$("#strat-table [data-s]")) out.strategies[i.dataset.s][i.dataset.k] = i.type === "checkbox" ? i.checked : i.type === "number" ? Number(i.value) : i.value.trim();
+  return out;
+}
+function renderNewsPanel(n) {
+  const st = n.status, m = st.meta || {}, cal = n.calendar, now = Date.now();
+  const when = (iso) => iso ? h("span", {}, `${utcz(secs(iso))} · ${ist(secs(iso))} `, h("span", { class: "cd", "data-until": Date.parse(iso) }, "…")) : "—";
+  const ago = (iso) => iso ? `${utcz(secs(iso))} · ${ist(secs(iso))}` : "never";
+  $("#news-kv").replaceChildren(...[["covered week", m.week || cal.week || "—"], ["last sync", ago(m.last_success_utc)],
+    ["next auto-sync", when(st.next_auto_utc)], ["cooldown", st.cooldown_s > 0 ? h("span", { class: "cd", "data-until": now + st.cooldown_s * 1000 }, "…") : "none (a sync is allowed now)"],
+    ["red-folder (FF)", `${m.ff_events ?? "—"} events · merged total ${cal.events.length}`], ["valid through", ago(cal.valid_through)],
+    ["warnings", (cal.warnings || []).length ? h("span", { class: "warn" }, cal.warnings.map((w) => w.text || w).join(" · ")) : "none"]]
+    .flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, v)]));
+  const bef = (cal.minutes_before ?? 5) * 60e3, aft = (cal.minutes_after ?? 5) * 60e3;
+  const up = cal.events.map((e) => ({ ...e, t: Date.parse(e.utc) })).filter((e) => e.t + aft > now).sort((a, b) => a.t - b.t).slice(0, 12);
+  $("#news-blocks").replaceChildren(up.length ? table([["ET", (e) => etz(e.t / 1000), "txt"], ["IST", (e) => ist(e.t / 1000), "txt"],
+    ["event", (e) => h("span", { class: "ev-name", title: e.name }, e.name), "txt"], ["blocks", (e) => (e.symbols || ["*"]).map((s) => s === "*" ? "all" : s).join(", "), "txt"],
+    ["src", (e) => e.source === "manual" ? "manual" : "FF", "txt"],
+    ["in", (e) => e.t - bef <= now ? h("span", { class: "tag retired" }, "ACTIVE") : h("span", { class: "cd", "data-until": e.t - bef }, "…")]], up)
+    : h("p", { class: "muted" }, "No upcoming blocks in the cached calendar."));
+  const s = n.settings, curs = [...new Set(["USD", "EUR", "JPY", ...s.currencies])];
+  $("#news-settings").replaceChildren(h("label", {}, h("span", { class: "lab" }, "blackout before (min)"), h("input", { type: "number", min: "0", max: "120", step: "1", id: "ns-pre", value: s.pre_minutes })),
+    h("label", {}, h("span", { class: "lab" }, "blackout after (min)"), h("input", { type: "number", min: "0", max: "120", step: "1", id: "ns-post", value: s.post_minutes })),
+    h("label", {}, h("span", { class: "lab" }, "tracked currencies"), h("span", { class: "row" }, ...curs.map((c) => h("label", { class: "chk" },
+      h("input", { type: "checkbox", "data-cur": c, checked: s.currencies.includes(c) }), c)))));
+  const man = n.manual.events || [];
+  $("#manual-list").replaceChildren(man.length ? table([["ET", (e) => etz(secs(e.utc)), "txt"], ["IST", (e) => ist(secs(e.utc)), "txt"],
+    ["event", (e) => h("span", { class: "ev-name", title: e.name }, e.name), "txt"], ["blocks", (e) => (e.symbols || ["*"]).map((x) => x === "*" ? "all" : x).join(", "), "txt"],
+    ["", (e) => h("button", { class: "danger small-btn", onclick: () => delManual(e) }, "Delete")]], man) : h("p", { class: "muted" }, "none"));
+}
+function zonedToUtc(d, t, zone) {                            // wall time in `zone` -> ISO UTC ...Z
+  const [Y, M, D] = d.split("-").map(Number), [hh, mm] = t.split(":").map(Number), want = Date.UTC(Y, M - 1, D, hh, mm);
+  const f = new Intl.DateTimeFormat("en-US", { timeZone: zone, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
+  let u = want;
+  for (let i = 0; i < 3; i++) {
+    const p = Object.fromEntries(f.formatToParts(new Date(u)).map((x) => [x.type, x.value]));
+    u += want - Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute);
+  }
+  return new Date(u).toISOString().replace(".000Z", "Z");
+}
+async function saveManual(events, msg) {
+  try {
+    const r = await apply("news_manual", { ...CMD.news.manual, events }, "Command Center: manual news");
+    toast(r.remerge_error ? `Saved, but the re-merge failed: ${r.remerge_error}` : `${msg} · calendar re-merged (${r.remerged?.events ?? "?"} events), no network fetch`, r.remerge_error ? "err" : "ok");
+    loadCC(); loadCopilot();
+  } catch (e) { toast(`Refused: ${e.message}`, "err"); }
+}
+function delManual(e) {
+  if (!confirm(`Delete the manual block "${e.name}" (${e.utc})?`)) return;
+  saveManual(CMD.news.manual.events.filter((x) => x !== e), "Manual block deleted");
+}
+$("#man-add").addEventListener("click", () => {
+  const d = $("#man-date").value, t = $("#man-time").value, name = $("#man-name").value.trim();
+  if (!d || !t || !name) return toast("Date, time and a name are required.", "err");
+  const ev = { utc: zonedToUtc(d, t, $("#man-tz").value), name, symbols: [$("#man-sym").value] };
+  saveManual([...(CMD.news.manual.events || []), ev].sort((a, b) => a.utc.localeCompare(b.utc)), `Manual block added (${ev.utc})`);
+});
+$("#news-settings-save").addEventListener("click", async () => {
+  const s = { ...CMD.news.settings, pre_minutes: Number($("#ns-pre").value), post_minutes: Number($("#ns-post").value),
+    currencies: $$("#news-settings [data-cur]").filter((x) => x.checked).map((x) => x.dataset.cur) };
+  try {
+    const r = await apply("news_sync", s, "Command Center: news settings");
+    toast(r.remerge_error ? `Saved, re-merge failed: ${r.remerge_error}` : `News settings saved · calendar re-merged (a newly added currency appears after the next sync)`, r.remerge_error ? "err" : "ok");
+    $("#news-card h3 .dirty").hidden = true; loadCC(); loadCopilot();
+  } catch (e) { toast(`Refused: ${e.message}`, "err"); }
+});
+$("#btn-news-sync").addEventListener("click", async () => {
+  try { const r = await api("/api/news/sync", { method: "POST" }); toast(r.message, "ok"); loadCC(); loadCopilot(); }
+  catch (e) { toast(e.message, "err"); }
+});
+$("#pause-switch").addEventListener("change", async (e) => {
+  const on = e.target.checked;
+  if (!confirm(on ? "PAUSE every new ticket now? (saved to disk; open positions stay yours in MT5)" : "Allow new tickets again?")) { e.target.checked = !on; return; }
+  try {
+    const cur = await api("/api/config/account_profile");
+    await apply("account_profile", { ...cur, pause_new_tickets: on }, on ? "Command Center: PAUSE new tickets" : "Command Center: resume new tickets");
+    toast(on ? "New tickets PAUSED (persisted)" : "New tickets allowed", on ? "err" : "ok");
+    loadCC(); loadCopilot();
+  } catch (err) { e.target.checked = !on; toast(`Refused: ${err.message}`, "err"); }
+});
+$("#acct-save").addEventListener("click", async () => {
+  try {
+    const prof = readInputs($("#acct-card"), CMD.profile), msgs = [];
+    prof.pause_new_tickets = CMD.profile.pause_new_tickets;              // only the master switch changes it
+    const r1 = await apply("account_profile", prof, "Command Center: account & risk");
+    msgs.push(r1.changed ? "account profile saved" : "account profile unchanged");
+    const s = readBroker(CMD.strats);
+    if (JSON.stringify(s) !== JSON.stringify(CMD.strats)) { await apply("strategies", s, "Command Center: broker symbols"); msgs.push("broker symbols saved"); }
+    toast(`${msgs.join(" · ")} · live now`, "ok"); dirty($("#acct-card"), false); loadCC(); loadCopilot();
+  } catch (e) { toast(`Refused: ${e.message}`, "err"); }
+});
+$("#strat-save").addEventListener("click", async () => {
+  try {
+    const r = await apply("strategies", readStrats(CMD.strats), "Command Center: strategies");
+    toast(r.changed ? "Strategies saved · the next scan uses them" : "Strategies unchanged", "ok"); dirty($("#strat-card"), false); loadCC(); loadCopilot();
+  } catch (e) { toast(`Refused: ${e.message}`, "err"); }
+});
+async function loadCC() {
+  try {
+    const [p, s, n] = await Promise.all([api("/api/config/account_profile"), api("/api/config/strategies"), api("/api/news")]);
+    CMD.profile = p; CMD.strats = s; CMD.news = n;
+    for (const x of Object.values(s.strategies)) CMD.digits[x.symbol] = Math.round(-Math.log10(x.point));
+    if ($("#acct-card .dirty").hidden) { renderAccount(p); renderBroker(s); }
+    else renderAccount({ ...readInputs($("#acct-card"), p), pause_new_tickets: p.pause_new_tickets });
+    if ($("#strat-card .dirty").hidden) renderStrats(s);
+    const keepSettings = !$("#news-card h3 .dirty").hidden && $("#ns-pre");
+    const pre = keepSettings && [$("#ns-pre").value, $("#ns-post").value, $$("#news-settings [data-cur]").map((x) => x.checked)];
+    renderNewsPanel(n);
+    if (pre) { $("#ns-pre").value = pre[0]; $("#ns-post").value = pre[1]; $$("#news-settings [data-cur]").forEach((x, i) => { x.checked = pre[2][i]; }); }
+    const syms = [...new Set(Object.values(s.strategies).map((x) => x.symbol))].sort();
+    if ($("#man-sym").options.length !== syms.length + 1) $("#man-sym").replaceChildren(h("option", { value: "*" }, "all symbols"), ...syms.map((x) => h("option", { value: x }, x)));
+    tick();
+  } catch (e) { toast(`Command Center: ${e.message}`, "err"); }
+}
+setInterval(() => { if ($("#tab-cc").classList.contains("active")) loadCC(); }, 30000);
+
 function renderNewsSync(n) {
   const m = n.sync?.meta || {}, cd = n.sync?.cooldown_s || 0;
   const last = m.last_success_utc ? `last sync ${m.last_success_utc.slice(0, 16).replace("T", " ")} UTC · FF week ${m.week} · ${m.ff_events} red-folder events` : "never synced";
   const err = m.last_result === "error" ? ` · last attempt failed: ${m.last_error}` : "";
   $("#news-sync").textContent = `${last}${err}${cd > 0 ? ` · next request in ${Math.ceil(cd / 60)} min` : ""}`;
 }
-$("#btn-news-sync").addEventListener("click", async () => {
-  try { const r = await api("/api/news/sync", { method: "POST" }); toast(r.message, "ok"); }
-  catch (e) { toast(e.message, "err"); }
-});
 function renderNewsStatus(n) {
   renderNewsSync(n);
   const box = $("#news-alert"), key = JSON.stringify([n.error, n.blocked, n.valid_until, n.warnings]);
@@ -944,16 +1254,6 @@ function renderNewsStatus(n) {
   box.replaceChildren(expired ? h("div", { class: "alert blocked" }, `⚠ Calendar expired (valid through ${through} UTC): every new entry is refused until the ForexFactory sync succeeds.`)
     : n.blocked ? h("div", { class: "alert blocked" }, n.blocked) : h("div", { class: "alert ok" }, `Clear · calendar valid through ${through} UTC`),
     ...(n.warnings || []).map((w) => h("div", { class: "alert" }, `⚠ ${w}`)));
-}
-function renderEvents() {
-  const now = Date.now(), d = NEWS;
-  if (!d) return;
-  const up = d.events.map((e) => ({ ...e, t: Date.parse(e.utc) })).filter((e) => e.t + (d.minutes_after ?? 5) * 60e3 > now).sort((a, b) => a.t - b.t).slice(0, 6);
-  $("#news-events").replaceChildren(h("h3", {}, `Upcoming events · −${d.minutes_before} / +${d.minutes_after} min`), h("div", { class: "events" },
-    up.length ? up.map((e) => h("div", { class: "event", title: e.name }, h("div", { style: "min-width:0" }, h("div", { class: "name" }, e.name),
-      h("small", { class: "muted" }, `${e.utc.replace("T", " ").replace(":00Z", "")} UTC · ${et(e.t / 1000)} ET`)),
-    h("span", { class: "cd", "data-until": e.t - (d.minutes_before ?? 5) * 60e3 }, "…"))) : [h("p", { class: "muted" }, "No upcoming events.")]));
-  tick();
 }
 async function control(path, body, okMsg) {
   try { const r = await api(path, { method: "POST", body }); toast(r.message || `${okMsg} · ${r.via ?? ""}`, "ok"); }
@@ -973,16 +1273,11 @@ for (const [id, what] of [["#btn-reset-kill", "kill"], ["#btn-reset-lock", "dail
     const r = ask("Reason (journaled):"); if (r) control("/api/control/reset", { what, confirm: "reset", reason: r }, "Reset");
   });
 }
-// config
+// engine config (risk limits) + change history
 async function loadConfig() {
   try {
-    const [risk, strats, news, audit] = await Promise.all(["risk_limits", "strategies", "news_blackout"].map((n) => api(`/api/config/${n}`)).concat(api("/api/config_audit")));
+    const [risk, audit] = await Promise.all([api("/api/config/risk_limits"), api("/api/config_audit")]);
     $$("#risk-form input").forEach((i) => { i.value = risk[i.name]; });
-    renderProfileForm(await api("/api/config/account_profile"));
-    renderStratParams(strats);
-    NEWS = news;
-    $("#news-json").value = JSON.stringify(news, null, 2);
-    renderEvents();
     $("#audit").replaceChildren(...(audit.length ? audit.map((a) => h("div", {}, `${a.ts}  ${a.file}  ${a.user}${a.reason ? `  (${a.reason})` : ""}\n${a.diff}`))
       : [h("div", { class: "muted" }, "no changes yet")]));
   } catch (e) { toast(e.message, "err"); }
@@ -992,49 +1287,10 @@ async function saveConfig(name, doc) {
     const reason = prompt("Reason for this change (audit log):") ?? "";
     const r = await api(`/api/config/${name}`, { method: "PUT", body: { doc, reason } });
     toast(r.changed ? `Saved ${name}\n${r.diff}` : `${name}: no change`, "ok");
-    loadConfig();
+    loadConfig(); loadCC();
   } catch (e) { toast(`Refused: ${e.message}`, "err"); }
 }
 $("#save-risk").addEventListener("click", () => saveConfig("risk_limits", Object.fromEntries($$("#risk-form input").map((i) => [i.name, Number(i.value)]))));
-// typed inputs for a flat JSON object: bools -> switch, numbers -> number, [a, b] -> two text, null-able numbers
-function field(k, v) {
-  if (typeof v === "boolean") return h("input", { type: "checkbox", class: "switch", "data-f": k, checked: v });
-  if (Array.isArray(v)) return h("span", {}, ...v.map((x, i) => h("input", { type: "text", "data-f": k, "data-i": i, value: x, style: "width:62px" })));
-  if (typeof v === "number" || v === null && k.endsWith("_r")) return h("input", { type: "number", step: "any", "data-f": k, "data-num": "1", value: v ?? "", placeholder: "none" });
-  if (k === "execution_mode") return h("input", { type: "text", "data-f": k, value: v, readonly: true, title: "the only allowed mode: no automated orders" });
-  return h("input", { type: "text", "data-f": k, value: v ?? "", placeholder: "none" });
-}
-function readFields(box, base) {
-  const out = structuredClone(base);
-  for (const i of box.querySelectorAll("[data-f]")) {
-    const k = i.dataset.f;
-    if (i.type === "checkbox") out[k] = i.checked;
-    else if (i.dataset.i !== undefined) out[k][Number(i.dataset.i)] = i.value;
-    else if (i.dataset.num) out[k] = i.value === "" ? null : Number(i.value);
-    else out[k] = i.value === "" ? null : i.value;
-  }
-  return out;
-}
-let PROFILE = null, STRATS = null;
-function renderProfileForm(p) {
-  PROFILE = p;
-  $("#profile-form").replaceChildren(...Object.entries(p).map(([k, v]) => h("label", {}, h("span", { class: "lab" }, k.replace(/_/g, " ")), field(k, v))));
-}
-function renderStratParams(doc) {
-  STRATS = doc;
-  if (!doc.strategies) { $("#strat-params").replaceChildren(h("p", { class: "muted" }, "config/strategies.json uses the old format: save to upgrade.")); return; }
-  $("#strat-params").replaceChildren(...Object.entries(doc.strategies).map(([name, p]) => h("details", { class: "params", "data-s": name },
-    h("summary", {}, h("b", {}, RULE_NAME[name] || name), h("small", { class: "mono" }, `${p.symbol} · ${p.risk_pct}%`),
-      h("span", { class: `tag ${p.enabled ? "ready" : "bench"}` }, p.enabled ? "ON" : "OFF")),
-    h("div", { class: "form" }, ...Object.entries(p).map(([k, v]) => h("label", {}, h("span", { class: "lab" }, k.replace(/_/g, " ")), field(k, v)))))));
-}
-$("#save-profile").addEventListener("click", () => saveConfig("account_profile", readFields($("#profile-form"), PROFILE)));
-$("#save-strats").addEventListener("click", () => saveConfig("strategies", { strategies: Object.fromEntries(
-  $$("#strat-params details").map((d) => [d.dataset.s, readFields(d, STRATS.strategies[d.dataset.s])])) }));
-$("#save-news").addEventListener("click", () => {
-  let doc; try { doc = JSON.parse($("#news-json").value); } catch (e) { return toast(`Not valid JSON: ${e.message}`, "err"); }
-  saveConfig("news_blackout", doc);
-});
 
 // ---- 4 data ---------------------------------------------------------------------------------------------------
 const REFRESH_S = 5;
@@ -1091,5 +1347,7 @@ loadBacktestRegistry();
 $("#stats").classList.add("skeleton");
 moveInk();
 connectLive();
+loadCC();
+loadCopilot();
 loadStrategies().then(() => { if (chosen().length) $("#run").click(); else $("#stats").classList.remove("skeleton"); })
   .catch((e) => toast(e.message, "err"));

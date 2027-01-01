@@ -66,6 +66,7 @@ class AccountProfile(Strict):
     no_weekend_holds: bool = True
     inactivity_days: Annotated[int, Field(ge=1, le=365)] = 30
     execution_mode: Literal["copilot_alert_only"] = "copilot_alert_only"     # the only mode: no automated orders
+    pause_new_tickets: bool = False                                 # master switch: every new entry refused (hard)
 
     @field_validator("daily_reset_utc")
     @classmethod
@@ -284,7 +285,9 @@ def ticket(sig: dict, p: StrategyParams, profile: AccountProfile, acct: dict, qu
                  if e["kind"] == "copilot_fill" and e["symbol"] == p.symbol and e["side"] == sig["side"] and e.get("stop")
                  and now - datetime.fromisoformat(e["ts"]).timestamp() <= win)
     spread = (quote["ask"] - quote["bid"]) / p.point if quote else None
-    ck = [("entry window", now <= sig["act_by_utc"], True,
+    ck = [("new tickets", not profile.pause_new_tickets, True,
+           "PAUSED (Command Center master switch)" if profile.pause_new_tickets else "allowed"),
+          ("entry window", now <= sig["act_by_utc"], True,
            f"act by {datetime.fromtimestamp(sig['act_by_utc'], UTC).astimezone(NY):%H:%M} ET"),
           (("news ±%d min" % profile.news_blackout_min, not news_block, True, news_block or "clear") if news_block != "replay"
            else ("news ±%d min" % profile.news_blackout_min, False, False, "replay: no historical calendar, check it yourself")),
@@ -366,6 +369,7 @@ class ReplayFeed:
 
 
 class MT5Feed:
+    live = True
     """Read-only view of a logged-in MetaTrader5 terminal: rates, ticks, account. It holds the module privately
     and exposes no order call. ponytail: M1 rates carry bid OHLC + spread; ask = bid + spread x point."""
 
@@ -396,6 +400,86 @@ class MT5Feed:
 
     def now(self) -> float:
         return datetime.now(UTC).timestamp()
+
+
+class FileFeed:
+    """Read-only MQL5 export (mql5/MSLE_Export.mq5, an indicator: MT5 forbids trade calls in indicators), for MT5 on
+    macOS / Wine where the MetaTrader5 Python package does not exist. The indicator writes into the terminal's
+    MQL5/Files every few seconds:
+      msle_quotes.csv          A,<balance>,<equity>,<gmt_written>,<server_offset_s>   +   Q,<symbol>,<bid>,<ask>,<tick_server_time>,<point>
+      msle_bars_<SYMBOL>.csv   <server_time>,<open>,<high>,<low>,<close>,<tick_volume>,<spread_points>   (closed M1 bars + the
+                               forming bar as its open only, as ReplayFeed shows it)
+    Server times minus the offset = UTC. ponytail: one offset for the whole history, so bars from before a broker DST
+    switch inside the 30-day window are 1 h off; make the offset per bar if a rule ever needs exact old hours."""
+    live = True
+
+    def __init__(self, folder: Path, clock=None):
+        import time as _t                                                      # noqa: PLC0415
+        self.dir, self.clock, self._cache = Path(folder), clock or _t.time, {}
+
+    def _read(self, name: str, parse):
+        p = self.dir / name
+        try:
+            st = p.stat()
+        except FileNotFoundError:
+            return None
+        key = (st.st_mtime_ns, st.st_size)
+        if self._cache.get(name, (None,))[0] != key:
+            self._cache[name] = (key, parse(p))
+        return self._cache[name][1]
+
+    @staticmethod
+    def _parse_quotes(p: Path) -> dict:
+        out = {"q": {}}
+        for line in p.read_text(errors="replace").splitlines():
+            f = line.strip().split(",")
+            if f[0] == "A" and len(f) >= 5:
+                out.update(balance=float(f[1]), equity=float(f[2]), written=int(f[3]), offset=int(f[4]))
+            elif f[0] == "Q" and len(f) >= 6:
+                out["q"][f[1]] = {"bid": float(f[2]), "ask": float(f[3]), "server_time": int(f[4]), "point": float(f[5])}
+        return out
+
+    @staticmethod
+    def _parse_bars(p: Path):
+        a = np.loadtxt(p, delimiter=",", ndmin=2)
+        return a if a.size else None
+
+    def quotes(self) -> dict:
+        return self._read("msle_quotes.csv", self._parse_quotes) or {"q": {}}
+
+    def bars(self, symbol: str, days: int = 30) -> dict | None:
+        q = self.quotes()
+        a = self._read(f"msle_bars_{symbol}.csv", self._parse_bars)
+        info = q["q"].get(symbol)
+        if a is None or info is None or "offset" not in q:
+            return None
+        ts = a[:, 0].astype(np.int64) - q["offset"]
+        keep = ts >= self.now() - days * 86400
+        b = {"ts": ts[keep], "volume": a[keep, 5].astype(float)}
+        sp = a[keep, 6] * info["point"]
+        for i, x in enumerate("ohlc", 1):
+            b[f"bid_{x}"] = a[keep, i].astype(float)
+            b[f"ask_{x}"] = b[f"bid_{x}"] + sp
+        return b if len(b["ts"]) else None
+
+    def quote(self, symbol: str) -> dict | None:
+        q = self.quotes()["q"].get(symbol)
+        return {"bid": q["bid"], "ask": q["ask"]} if q else None
+
+    def account(self) -> dict | None:
+        q = self.quotes()
+        return {"balance": q["balance"], "equity": q["equity"]} if "balance" in q else None
+
+    def now(self) -> float:
+        return float(self.clock())
+
+    def status(self) -> dict:
+        q = self.quotes()
+        last = max((v["server_time"] for v in q["q"].values()), default=None)
+        last_utc = last - q["offset"] if last is not None and "offset" in q else None
+        return {"written_utc": q.get("written"), "last_tick_utc": last_utc, "symbols": sorted(q["q"]),
+                "writer_age_s": self.now() - q["written"] if q.get("written") else None,
+                "tick_age_s": self.now() - last_utc if last_utc else None}
 
 
 # ---- one pass ----------------------------------------------------------------------------------------------
@@ -439,20 +523,49 @@ def snapshot(profile: AccountProfile, strats: StrategiesFile, feed, events: list
         if sig:
             t = ticket(sig, p, profile, acct, quotes.get(p.symbol),
                        nb if nb == "replay" or not news else news.blocked(dt, p.symbol), events, now)
-            t["shadow"] = shadow(t, p, b, quotes.get(p.symbol), write=isinstance(feed, MT5Feed))
+            t["shadow"] = shadow(t, p, b, quotes.get(p.symbol), write=getattr(feed, "live", False))
             tickets.append(t)
     if acct["profit_cap_hit"] and acct["open_positions"]:
         errors.append(f"daily profit cap ${profile.daily_profit_cap_usd:.2f} reached (today ${acct['day_pnl']:+.2f}): "
                       "close every open position now; no new entries until the daily reset")
     filled = {e["ticket_id"] for e in events if e["kind"] == "copilot_fill"}
     closed = {e["ticket_id"] for e in events if e["kind"] == "copilot_close"}
+    skipped = {e["ticket_id"] for e in events if e["kind"] == "copilot_skip"}
     for t in tickets:
-        t["status"] = ("closed" if t["id"] in closed else "executed" if t["id"] in filled
+        t["status"] = ("closed" if t["id"] in closed else "executed" if t["id"] in filled else "skipped" if t["id"] in skipped
                        else "expired" if now > t["act_by_utc"] else "pending")
+        t["tp_suggest"] = suggest_tp(t, profile, acct)
+        t["news_in_window"] = news_in_window(t, news, now)
     return {"now_utc": datetime.fromtimestamp(now, UTC).isoformat(), "mode": profile.execution_mode,
             "profile": profile.model_dump(), "account": acct, "tickets": tickets, "errors": errors,
             "news": {"blocked": None if nb == "replay" else nb, "replay": nb == "replay",
                      "next": None if nb == "replay" else _next_news(news, now)}, "open": ledger(events)[0]}
+
+
+def suggest_tp(t: dict, profile: AccountProfile, acct: dict) -> dict | None:
+    """Informational take-profit at the daily profit cap: entry +/- (cap - today's closed P&L) of price. Only when no other
+    position is open (otherwise the cap is shared); never changes lots, stop, checks or approval."""
+    if t.get("action") == "exit" or not t.get("lots") or not profile.daily_profit_cap_usd:
+        return None
+    if acct["open_positions"]:
+        return {"price": None, "note": "other positions open: no suggested TP (the cap is shared; watch the day P&L)"}
+    room = profile.daily_profit_cap_usd - acct["today_profit"]
+    if room <= 0:
+        return {"price": None, "note": "daily profit cap already reached"}
+    dist = room / (t["lots"] * t["contract_size"] * usd_per_quote(t["symbol"], t["entry"]))
+    return {"price": t["entry"] + t["side"] * dist, "room_usd": room,
+            "note": f"+${room:.2f} = ${profile.daily_profit_cap_usd:.2f} cap - ${acct['today_profit']:.2f} closed today"}
+
+
+def news_in_window(t: dict, news, now: float) -> str | None:
+    """A red-folder block on the ticket's symbol between now and its scheduled exit (warning only)."""
+    if not news or news == "replay" or t.get("action") == "exit":
+        return None
+    n = news.next_event(datetime.fromtimestamp(now, UTC), t["symbol"])
+    end = t.get("exit_utc") or now
+    if n and n[0].timestamp() - news.before.total_seconds() <= end:
+        return f"{n[1]} at {n[0]:%Y-%m-%d %H:%M} UTC falls inside this trade's window"
+    return None
 
 
 def _next_news(news, now):

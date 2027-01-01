@@ -192,6 +192,44 @@ def sync(p: dict | None = None, now: datetime | None = None, fetcher=fetch) -> d
             "red_folder": parsed["events"], "warning_list": parsed["warnings"]}
 
 
+def remerge(p: dict | None = None, now: datetime | None = None) -> dict:
+    """Rebuild news_blackout.json from its cached ForexFactory events + the current manual file and settings, with no
+    network request (after a dashboard edit of news_blackout_manual.json / news_sync.json). Dropping a currency drops
+    its cached events; adding one needs a real sync."""
+    p = p or paths()
+    now = now or datetime.now(UTC)
+    cfg = settings(p)
+    cur = json.loads(p["out"].read_text())
+    ff = [{**e, "symbols": cfg["currency_symbols"].get(e.get("currency"), e.get("symbols") or ["*"])}
+          for e in cur.get("events", []) if e.get("source") != "manual" and e.get("currency", "USD") in cfg["currencies"]]
+    parsed = {"events": ff, "week": cur.get("week"), "warnings": cur.get("warnings", []),
+              "valid_through": cur.get("valid_through") or f"{cur['valid_until']}T23:59:00Z"}
+    manual = json.loads(p["manual"].read_text()) if p["manual"].exists() else {}
+    doc = build(parsed, manual, cfg, now) | {"synced_utc": cur.get("synced_utc")}
+    write_json_atomic(p["out"], doc, check=load_news)
+    return {"events": len(doc["events"]), "ff_events": len(ff), "manual": len(manual.get("events", []))}
+
+
+def next_auto(p: dict, now: datetime) -> datetime | None:
+    """When the background task will next sync by itself (the cooldown may push it a little later)."""
+    meta = read_meta(p)
+    try:
+        cal = load_news(p["out"])
+    except Exception:                                                       # noqa: BLE001
+        return now
+    if now > cal.through:
+        last = meta.get("last_attempt_utc")
+        return max(now, datetime.fromisoformat(last) + timedelta(seconds=EXPIRED_RETRY_S)) if last else now
+    if due(p, now):
+        return now
+    daily = datetime.fromisoformat(meta["last_success_utc"]) + timedelta(seconds=DAILY_S)
+    sunday = (now + timedelta(days=(6 - now.weekday()) % 7)).replace(hour=SUNDAY_ROLLOVER_UTC, minute=0, second=0,
+                                                                      microsecond=0)
+    if sunday <= now:
+        sunday += timedelta(days=7)
+    return max(now, min(daily, sunday))
+
+
 def due(p: dict, now: datetime, startup: bool = False) -> str | None:
     """Why a sync is due now (None = not due). The cooldown is checked separately, by sync()."""
     meta = read_meta(p)
@@ -227,7 +265,9 @@ def status(p: dict | None = None, now: datetime | None = None) -> dict:
                  "warnings": list(cal.warnings)}
     except Exception as e:                                                  # noqa: BLE001
         cache = {"error": f"{type(e).__name__}: {e}", "expired": True}
-    return {"meta": meta, "cache": cache, "cooldown_s": cooldown_left(meta, now), "due": due(p, now)}
+    nxt = next_auto(p, now)
+    return {"meta": meta, "cache": cache, "cooldown_s": cooldown_left(meta, now), "due": due(p, now),
+            "next_auto_utc": nxt.isoformat() if nxt else None}
 
 
 async def run_forever(p: dict | None = None, fetcher=fetch, check_every_s: float = CHECK_EVERY_S) -> None:
